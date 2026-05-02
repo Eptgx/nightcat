@@ -19,7 +19,7 @@ const memory = useMemoryStore();
 const editor = useEditorStore();
 const ui = useUIStore();
 
-type TabKey = "all" | "characters" | "events" | "summary" | "foreshadowing" | "compression" | "reviews" | "outlines";
+type TabKey = "all" | "characters" | "events" | "summary" | "foreshadowing" | "reviews" | "outlines";
 
 const activeTab = ref<TabKey>("all");
 
@@ -29,7 +29,6 @@ const tabs: { key: TabKey; label: string }[] = [
   { key: "events", label: "事件动态" },
   { key: "summary", label: "章节摘要" },
   { key: "foreshadowing", label: "伏笔追踪" },
-  { key: "compression", label: "压缩记录" },
   { key: "reviews", label: "章评记录" },
   { key: "outlines", label: "大纲记录" },
 ];
@@ -189,7 +188,7 @@ const expandedVolumes = ref(new Set<number>());
 
 /** 初始化展开最新的卷 */
 watch(extractionVolumeGroups, (groups) => {
-  if (groups.length > 0 && expandedVolumes.value.size === 0 && activeTab.value !== 'compression') {
+  if (groups.length > 0 && expandedVolumes.value.size === 0) {
     expandedVolumes.value.add(groups[0].volumeNumber);
   }
 }, { immediate: true });
@@ -310,20 +309,6 @@ function openOutlineDetail(record: ChapterOutlineRecord) {
   };
 }
 
-function openCompressionDetail() {
-  detailKey.value++;
-  const cloned = {
-    compressionRecords: JSON.parse(JSON.stringify([...memory.compressionRecords].reverse())),
-    volumeCapsules: JSON.parse(JSON.stringify(memory.volumeCapsules)),
-  };
-  detailView.value = {
-    visible: true,
-    title: '📦 压缩记录',
-    type: 'compression',
-    data: cloned,
-  };
-}
-
 function closeDetail() {
   detailView.value.visible = false;
 }
@@ -350,14 +335,9 @@ function renderMarkdown(text: string): string {
   return `<p>${html}</p>`;
 }
 
-// ─── 压缩记录（不分卷） ────────────────────────────
-const compressionEntries = computed(() => {
-  return [...memory.compressionRecords].reverse();
-});
-
 // ─── 空状态 ─────────────────────────────────────────
 const hasAnyData = computed(() => {
-  return extractionChapters.value.length > 0 || reviewEntries.value.length > 0 || outlineEntries.value.length > 0 || compressionEntries.value.length > 0;
+  return extractionChapters.value.length > 0 || reviewEntries.value.length > 0 || outlineEntries.value.length > 0;
 });
 </script>
 
@@ -584,67 +564,6 @@ const hasAnyData = computed(() => {
               </div>
             </template>
 
-            <!-- ═══════════ 压缩记录 ═══════════ -->
-            <div v-if="activeTab === 'all' || activeTab === 'compression'" class="mem-section-compression">
-              <div
-                class="mem-card"
-                :style="{
-                  background: ui.currentTheme.glass.card,
-                  border: '1px solid ' + ui.currentTheme.colors.borderGlass,
-                }"
-              >
-                <div class="mem-card-header" :style="{ borderBottom: '1px solid ' + ui.currentTheme.colors.borderGlass }">
-                  <div class="mem-card-header-left">
-                    <button class="view-detail-btn" @click="openCompressionDetail()" title="查看完整记录">🔍</button>
-                    <span class="mem-card-chapter">📦 压缩记录</span>
-                  </div>
-                  <span class="mem-card-time">{{ memory.compressionRecords.length }} 条</span>
-                </div>
-                <div class="mem-card-body">
-                  <div v-if="memory.compressionRecords.length === 0" class="mem-empty-inline">
-                    暂无压缩记录
-                  </div>
-                  <div
-                    v-for="cr in compressionEntries"
-                    :key="cr.id"
-                    class="mem-compression-item"
-                    :style="{ borderLeft: '3px solid ' + ui.currentTheme.colors.primary }"
-                  >
-                    <div class="mem-comp-header">
-                      <span class="mem-comp-chapter">第{{ cr.chapterNumber }}章</span>
-                      <span class="mem-comp-level">L{{ cr.fromLevel }} → L{{ cr.toLevel }}</span>
-                      <span class="mem-comp-size">{{ cr.originalLength }} → {{ cr.compressedLength }}</span>
-                    </div>
-                    <div class="mem-comp-meta">
-                      <span>{{ formatTime(cr.compressedAt) }}</span>
-                      <span>保留 {{ cr.snippetCount }} 个片段</span>
-                    </div>
-                  </div>
-
-                  <!-- 卷胶囊 -->
-                  <div v-if="memory.volumeCapsules.length > 0" class="mem-volume-capsules">
-                    <span class="mem-section-title">📚 卷胶囊</span>
-                    <div
-                      v-for="vc in memory.volumeCapsules"
-                      :key="vc.volumeNumber"
-                      class="mem-capsule"
-                      :style="{ background: ui.currentTheme.glass.panel }"
-                    >
-                      <div class="mem-capsule-header">第{{ vc.volumeNumber }}卷</div>
-                      <p class="mem-capsule-summary">{{ vc.summary }}</p>
-                      <div v-if="vc.keyEvents.length > 0" class="mem-capsule-section">
-                        <span class="mem-capsule-label">关键事件:</span>
-                        <span v-for="ev in vc.keyEvents" :key="ev" class="mem-chip-sm">{{ ev }}</span>
-                      </div>
-                      <div v-if="vc.characterArcs.length > 0" class="mem-capsule-section">
-                        <span class="mem-capsule-label">角色弧光:</span>
-                        <span v-for="arc in vc.characterArcs" :key="arc" class="mem-chip-sm">{{ arc }}</span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
 
             <!-- ═══════════ 章评记录（按卷分组） ═══════════ -->
             <div v-if="activeTab === 'all' || activeTab === 'reviews'" class="mem-section-reviews">
@@ -863,38 +782,6 @@ const hasAnyData = computed(() => {
               </div>
             </template>
 
-            <!-- 压缩记录详情 -->
-            <template v-else-if="detailView.type === 'compression'">
-              <div v-if="detailView.data.compressionRecords.length > 0" class="detail-section">
-                <h4 class="detail-section-title" :style="{ color: ui.currentTheme.colors.textMuted }">📦 压缩记录</h4>
-                <div v-for="cr in detailView.data.compressionRecords" :key="cr.id" class="detail-event" :style="{ borderLeft: '2px solid ' + ui.currentTheme.colors.primary }">
-                  <div class="detail-event-header">
-                    <span class="detail-fs-action">第{{ cr.chapterNumber }}章</span>
-                    <span class="mem-comp-level">L{{ cr.fromLevel }} → L{{ cr.toLevel }}</span>
-                    <span class="detail-event-imp">{{ cr.originalLength }} → {{ cr.compressedLength }}</span>
-                  </div>
-                  <div class="detail-event-meta" :style="{ color: ui.currentTheme.colors.textMuted }">
-                    {{ formatTime(cr.compressedAt) }} · 保留 {{ cr.snippetCount }} 个片段
-                  </div>
-                </div>
-              </div>
-              <div v-if="detailView.data.volumeCapsules.length > 0" class="detail-section">
-                <h4 class="detail-section-title" :style="{ color: ui.currentTheme.colors.textMuted }">📚 卷胶囊</h4>
-                <div v-for="vc in detailView.data.volumeCapsules" :key="vc.volumeNumber" class="detail-item">
-                  <span class="detail-label">第{{ vc.volumeNumber }}卷</span>
-                  <p class="detail-text">{{ vc.summary }}</p>
-                  <div v-if="vc.keyEvents.length > 0" class="detail-changes" :style="{ color: ui.currentTheme.colors.textMuted }">
-                    关键事件: {{ vc.keyEvents.join(', ') }}
-                  </div>
-                  <div v-if="vc.characterArcs.length > 0" class="detail-changes" :style="{ color: ui.currentTheme.colors.textMuted }">
-                    角色弧光: {{ vc.characterArcs.join(', ') }}
-                  </div>
-                </div>
-              </div>
-              <div v-if="detailView.data.compressionRecords.length === 0 && detailView.data.volumeCapsules.length === 0" class="detail-item">
-                <span class="detail-text" :style="{ color: ui.currentTheme.colors.textMuted }">暂无数据</span>
-              </div>
-            </template>
 
             <!-- 章评 / 大纲详情 -->
             <template v-else-if="detailView.type === 'review' || detailView.type === 'outline'">
@@ -1389,103 +1276,6 @@ const hasAnyData = computed(() => {
 .mem-fs-intent {
   font-size: 10px;
   opacity: 0.6;
-}
-
-/* ─── Compression ─────────────────────────────────── */
-
-.mem-section-compression {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.mem-compression-item {
-  padding: 8px 12px;
-  border-radius: 0 6px 6px 0;
-}
-
-.mem-comp-header {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 12px;
-}
-
-.mem-comp-chapter {
-  font-weight: 600;
-}
-
-.mem-comp-level {
-  font-size: 10px;
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: rgba(74, 111, 165, 0.15);
-  color: #7ba0d0;
-}
-
-.mem-comp-size {
-  font-size: 10px;
-  opacity: 0.5;
-}
-
-.mem-comp-meta {
-  font-size: 10px;
-  opacity: 0.4;
-  margin-top: 4px;
-  display: flex;
-  gap: 12px;
-}
-
-/* ─── Volume Capsules ─────────────────────────────── */
-
-.mem-volume-capsules {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 8px;
-  padding-top: 12px;
-  border-top: 1px solid rgba(255, 255, 255, 0.06);
-}
-
-.mem-capsule {
-  padding: 10px 12px;
-  border-radius: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.mem-capsule-header {
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.mem-capsule-summary {
-  margin: 0;
-  font-size: 11px;
-  line-height: 1.5;
-  opacity: 0.7;
-}
-
-.mem-capsule-section {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  align-items: center;
-}
-
-.mem-capsule-label {
-  font-size: 10px;
-  font-weight: 600;
-  opacity: 0.5;
-}
-
-.mem-chip-sm {
-  font-size: 10px;
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: rgba(255, 255, 255, 0.06);
-  opacity: 0.7;
 }
 
 /* ─── Reviews / Outlines ──────────────────────────── */

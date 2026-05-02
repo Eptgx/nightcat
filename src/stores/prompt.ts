@@ -5,6 +5,7 @@ import {
   DEFAULT_SYSTEM_PROMPTS,
   DEFAULT_USER_PROMPTS,
 } from "../types/prompt";
+import { syncToDB } from "../api/storage/database-service";
 
 const STORAGE_KEY = "nightcat-prompts";
 
@@ -51,7 +52,7 @@ export const usePromptStore = defineStore("prompt", () => {
   }
 
   function savePrompts() {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(prompts.value));
+    syncToDB(STORAGE_KEY, prompts.value);
   }
 
   function getByType(type: "system" | "user"): PromptTemplate[] {

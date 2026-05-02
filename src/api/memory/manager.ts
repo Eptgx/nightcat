@@ -10,6 +10,12 @@
 
 import { extractChapterElements, type ChapterElements } from "./engine";
 import { CompressionManager } from "../compression/manager";
+import {
+  getPendingBatches,
+  getPendingVolumes,
+  compressBatchMemory,
+  compressVolumeMemory,
+} from "../compression/memory-compressor";
 import { useEditorStore } from "../../stores/editor";
 import { useMemoryStore } from "../../stores/memory";
 import type { Chapter } from "../../stores/editor";
@@ -37,6 +43,70 @@ export interface SceneContext {
   currentPOV?: string;
   involvedCharacters?: string[];
 }
+
+// ─── 外部辅助：自动压缩触发 ─────────────────────────
+
+/**
+ * 提取记忆后自动检测并触发 batch/卷级压缩
+ */
+async function triggerAutoCompression(
+  memoryStore: ReturnType<typeof useMemoryStore>,
+  editorStore: ReturnType<typeof useEditorStore>
+): Promise<void> {
+  const totalCh = editorStore.chapters.length;
+  if (totalCh === 0) return;
+
+  const firstVol = editorStore.volumes[0];
+  if (!firstVol) return;
+
+  // 查找待压缩的 batch
+  const pending = getPendingBatches(
+    totalCh,
+    memoryStore.compressedBatchList,
+    firstVol.id,
+    firstVol.number
+  );
+
+  for (const item of pending) {
+    const extractions: any[] = [];
+    for (let ch = item.chapterRange[0]; ch <= item.chapterRange[1]; ch++) {
+      const extraction = memoryStore.getChapterExtraction(ch);
+      if (extraction) extractions.push(extraction);
+    }
+    if (extractions.length === 0) continue;
+
+    const result = await compressBatchMemory(
+      item.batchId,
+      item.chapterRange,
+      extractions,
+      item.volumeId,
+      item.volumeNumber
+    );
+    if (result.success && result.batch) {
+      memoryStore.setBatchCompressedMemory(result.batch);
+    }
+  }
+
+  // 查找待压缩的卷
+  const volPending = getPendingVolumes(
+    editorStore.volumes,
+    memoryStore.compressedVolumeList,
+    memoryStore.compressedBatchList
+  );
+
+  for (const item of volPending) {
+    const batches = memoryStore.compressedBatchList.filter(
+      (b) => b.volumeId === item.volumeId && b.status === "done"
+    );
+    if (batches.length === 0) continue;
+
+    const result = await compressVolumeMemory(item.volumeId, item.volumeNumber, batches);
+    if (result.success && result.volume) {
+      memoryStore.setVolumeCompressedMemory(result.volume);
+    }
+  }
+}
+
 
 export interface PriorityContext {
   priority1: string[]; // 必须严格遵循
@@ -140,6 +210,15 @@ export class MemoryManager {
         compressionRecordCount = result.records.length;
       } catch {
         // 压缩失败不应阻塞主线流程
+      }
+
+      // 4. 阶梯式记忆压缩（自动模式）
+      if (memoryStore.compressionConfig.mode === "auto" && memoryStore.compressionConfig.autoCompressOnExtract) {
+        try {
+          await triggerAutoCompression(memoryStore, useEditorStore());
+        } catch {
+          // 异步压缩失败不阻塞主线
+        }
       }
 
       return {
@@ -304,8 +383,11 @@ export class MemoryManager {
     for (const ft of elements.foreshadowing) {
       switch (ft.action) {
         case "create": {
+          // 带章节前缀的 ID，避免跨章碰撞（与时间轴/因果节点保持一致）
+          const rawId = ft.id ?? `FS-${Date.now().toString(36).toUpperCase()}`;
+          const prefixedId = `ch${chapter.number}-${rawId}`;
           const item: ForeshadowingItem = {
-            id: ft.id ?? `FS-${Date.now().toString(36).toUpperCase()}`,
+            id: prefixedId,
             creation: {
               chapter: chapter.number,
               originalText: ft.originalText ?? "",
@@ -331,13 +413,29 @@ export class MemoryManager {
         }
         case "recover": {
           if (ft.id) {
-            memoryStore.updateForeshadowingStatus(ft.id, "recovered");
+            // 1. 精确 ID 匹配（优先）
+            const exactId = ft.id.startsWith("ch") ? ft.id : `ch${chapter.number}-${ft.id}`;
+            memoryStore.updateForeshadowingStatus(exactId, "recovered");
+            // 2. 按意图文本回退匹配（AI 可能不知道前缀 ID）
+            if (ft.intent) {
+              const fallback = memoryStore.findActiveForeshadowingByIntent(ft.intent);
+              if (fallback && fallback.status !== "recovered") {
+                memoryStore.updateForeshadowingStatus(fallback.id, "recovered");
+              }
+            }
           }
           break;
         }
         case "strengthen": {
           if (ft.id) {
-            memoryStore.updateForeshadowingStatus(ft.id, "strengthened");
+            const exactId = ft.id.startsWith("ch") ? ft.id : `ch${chapter.number}-${ft.id}`;
+            memoryStore.updateForeshadowingStatus(exactId, "strengthened");
+            if (ft.intent) {
+              const fallback = memoryStore.findActiveForeshadowingByIntent(ft.intent);
+              if (fallback && fallback.status !== "strengthened") {
+                memoryStore.updateForeshadowingStatus(fallback.id, "strengthened");
+              }
+            }
           }
           break;
         }
@@ -397,6 +495,24 @@ export class MemoryManager {
         .map((f) => `[${f.id}] ${f.creation.intent} (状态: ${f.status}, 提及章节: ${f.lastMentionedChapter})`)
         .join("\n");
       priority1.push(`【当前卷活跃伏笔状态】\n${fsText}`);
+    }
+
+    // 已到期/即将到期的伏笔提醒
+    const overdueFS = activeFS.filter((f) => {
+      if (f.recoveryPlan?.plannedChapter && f.recoveryPlan.plannedChapter <= chapterNumber) return true;
+      if (f.recoveryPlan?.plannedVolume && f.recoveryPlan.plannedVolume * 20 <= chapterNumber) return true;
+      return false;
+    });
+    if (overdueFS.length > 0) {
+      const overdueText = overdueFS
+        .map((f) => {
+          const deadline = f.recoveryPlan?.plannedChapter
+            ? `第${f.recoveryPlan.plannedChapter}章`
+            : `第${f.recoveryPlan?.plannedVolume}卷`;
+          return `⚠️ [${f.id}] ${f.creation.intent}（截止: ${deadline}，当前: 第${chapterNumber}章）`;
+        })
+        .join("\n");
+      priority1.push(`【⚠️ 已到期待回收伏笔】\n${overdueText}`);
     }
 
     // 角色当前状态

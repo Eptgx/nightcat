@@ -8,6 +8,7 @@
 import { defineStore } from "pinia";
 import { ref, computed, watch } from "vue";
 import { useProjectStore } from "./project";
+import { useDatabaseService } from "../api/storage/database-service";
 import type {
   TimelineManager,
   TimelineEvent,
@@ -29,7 +30,14 @@ import type {
   ForeshadowingItem,
 } from "../types/foreshadowing";
 import type { WorldCanon, HardRule, SoftRule, SettingLock } from "../types/world";
-import type { CompressionRecord, VolumeCapsule } from "../types/compression";
+import type {
+  CompressionRecord,
+  VolumeCapsule,
+  BatchCompressedMemory,
+  VolumeCompressedMemory,
+  MemoryCompressionConfig,
+  CompressionProgress,
+} from "../types/compression";
 import type { ChapterElements, ChapterReviewRecord, ChapterOutlineRecord } from "../types/memory";
 
 // ─── 工厂函数 ─────────────────────────────────────────────
@@ -85,6 +93,11 @@ interface PersistedMatrix {
   chapterReviews: Record<number, ChapterReviewRecord>;
   /** 逐章大纲记录 */
   chapterOutlines: Record<number, ChapterOutlineRecord>;
+  /** 阶梯式压缩记忆 */
+  compressedBatches: Record<string, BatchCompressedMemory>;
+  compressedVolumes: Record<string, VolumeCompressedMemory>;
+  compressionConfig: MemoryCompressionConfig;
+  compressionProgress: CompressionProgress;
   /** 种子数据已注入标记（防止用户清空后再次出现） */
   _seedsInjected?: boolean;
 }
@@ -103,6 +116,10 @@ function createDefaultMatrix(): PersistedMatrix {
     chapterExtractions: {},
     chapterReviews: {},
     chapterOutlines: {},
+    compressedBatches: {},
+    compressedVolumes: {},
+    compressionConfig: { mode: "auto", autoCompressOnExtract: true, batchSize: 10 },
+    compressionProgress: { active: false, type: "batch", id: "", label: "", percent: 0, step: "" },
   };
 }
 
@@ -144,42 +161,52 @@ export const useMemoryStore = defineStore("memory", () => {
   // 自动持久化（写入当前项目隔离的 key）
   watch(matrix, (val) => {
     localStorage.setItem(storageKey(), JSON.stringify(val));
-    scheduleFSSync(val);
+    syncMatrixToDatabase(val);
   }, { deep: true });
 
-  // ─── 文件系统持久化（防抖） ────────────────────
-  let fsSyncTimer: ReturnType<typeof setTimeout> | null = null;
+  // ─── SQLite 数据库持久化 ────────────────────────────
 
-  function scheduleFSSync(val: PersistedMatrix) {
-    if (fsSyncTimer) clearTimeout(fsSyncTimer);
-    fsSyncTimer = setTimeout(() => {
-      fsSyncTimer = null;
-      syncMatrixToFS(val).catch(() => {});
-    }, 3000); // 防抖 3 秒，避免频繁写入
-  }
-
-  async function syncMatrixToFS(val: PersistedMatrix) {
+  /** 同步记忆矩阵到 SQLite 数据库 */
+  async function syncMatrixToDatabase(val: PersistedMatrix) {
     try {
-      // 动态导入避免循环依赖
-      const { useProjectStore } = await import("./project");
-      const projectStore = useProjectStore();
-      if (!projectStore.fsReady) {
-        await projectStore.initFileSystem();
-      }
-      if (!projectStore.fsReady) return;
-
-      await projectStore.saveMemoryToFS({
-        timeline: val.timeline,
-        causalityGraph: val.causalityGraph,
-        characters: val.characters,
-        foreshadowing: val.foreshadowing,
-        worldCanon: val.worldCanon,
-        chapterExtractions: val.chapterExtractions,
-      });
+      const svc = useDatabaseService();
+      if (!svc.ready) return;
+      await svc.saveMemoryMatrix(projectId, val);
     } catch {
-      // 静默失败，不干扰用户
+      // 静默
     }
   }
+
+  /** 从 SQLite 加载记忆矩阵并覆盖内存 + localStorage */
+  async function loadMatrixFromDatabase() {
+    try {
+      const svc = useDatabaseService();
+      if (!svc.ready) {
+        await svc.initialize();
+        if (!svc.ready) return;
+      }
+      const dbData = await svc.loadMemoryMatrix<PersistedMatrix>(projectId);
+      if (!dbData || !dbData.timeline) return;
+
+      matrix.value = dbData;
+      // 同步回 localStorage
+      localStorage.setItem(storageKey(), JSON.stringify(dbData));
+    } catch {
+      // 静默
+    }
+  }
+
+  // 启动时尝试从 SQLite 加载（Tauri 模式）
+  (async () => {
+    try {
+      const svc = useDatabaseService();
+      if (svc.ready) {
+        await loadMatrixFromDatabase();
+      }
+    } catch {
+      // 静默
+    }
+  })();
 
   /** 加载指定项目的矩阵数据，不存在时返回空默认 */
   function loadMatrixForProject(targetProjectId: string): PersistedMatrix {
@@ -212,12 +239,16 @@ export const useMemoryStore = defineStore("memory", () => {
   /** 保存当前矩阵到指定项目 */
   function saveProjectData(targetProjectId: string) {
     localStorage.setItem(`nightcat-${targetProjectId}-memory-matrix`, JSON.stringify(matrix.value));
+    // 同步到 SQLite
+    syncMatrixToDatabase(matrix.value as PersistedMatrix);
   }
 
   /** 切换并加载指定项目的矩阵数据 */
   function loadProjectData(targetProjectId: string) {
     projectId = targetProjectId;
     matrix.value = loadMatrixForProject(targetProjectId);
+    // 异步尝试从 SQLite 加载
+    loadMatrixFromDatabase();
   }
 
   /** 复位为新项目的完全空状态（无种子数据） */
@@ -399,6 +430,42 @@ export const useMemoryStore = defineStore("memory", () => {
     }
   }
 
+  function updateForeshadowingPlan(id: string, plan: ForeshadowingItem["recoveryPlan"]) {
+    const item = matrix.value.foreshadowing.foreshadowings.find((f) => f.id === id);
+    if (!item) return;
+    item.recoveryPlan = plan;
+  }
+
+  /** 按意图文本模糊匹配活跃伏笔（用于 AI 跨章 recover/strengthen 回退） */
+  function findActiveForeshadowingByIntent(intent: string): ForeshadowingItem | undefined {
+    if (!intent) return undefined;
+    const kw = intent.replace(/[，。！？、；：""''（）【】《》\s]/g, "").toLowerCase();
+    return matrix.value.foreshadowing.foreshadowings.find(
+      (f) =>
+        (f.status === "active" || f.status === "strengthened" || f.status === "ready") &&
+        f.creation.intent.replace(/[，。！？、；：""''（）【】《》\s]/g, "").toLowerCase().includes(kw)
+    );
+  }
+
+  /** 检查是否有到期伏笔，返回提醒文本（无则为空） */
+  function checkOverdueForeshadowings(currentChapter: number): string {
+    const overdue = matrix.value.foreshadowing.foreshadowings.filter((f) => {
+      if (f.status === "recovered" || f.status === "abandoned") return false;
+      if (f.recoveryPlan?.plannedChapter && f.recoveryPlan.plannedChapter <= currentChapter) return true;
+      if (f.recoveryPlan?.plannedVolume && f.recoveryPlan.plannedVolume * 20 <= currentChapter) return true;
+      return false;
+    });
+    if (overdue.length === 0) return "";
+    return overdue
+      .map((f) => {
+        const deadline = f.recoveryPlan?.plannedChapter
+          ? `第${f.recoveryPlan.plannedChapter}章`
+          : `第${f.recoveryPlan?.plannedVolume}卷`;
+        return `📢 伏笔「${f.creation.intent || f.id}」计划在${deadline}回收，当前已到第${currentChapter}章，请及时处理。`;
+      })
+      .join("\n");
+  }
+
   // ─── 方法：世界观 ──────────────────────────────────
 
   function addHardRule(rule: HardRule) {
@@ -458,6 +525,65 @@ export const useMemoryStore = defineStore("memory", () => {
   /** 读取压缩后的内容 */
   function getCompressedContent(chapterNumber: number): string | null {
     return matrix.value.compressedContents[chapterNumber] ?? null;
+  }
+
+  // ─── 方法：阶梯式压缩记忆 ─────────────────────────
+
+  const compressedBatches = computed(() => matrix.value.compressedBatches);
+  const compressedVolumes = computed(() => matrix.value.compressedVolumes);
+  const compressionConfig = computed(() => matrix.value.compressionConfig);
+  const compressionProgress = computed(() => matrix.value.compressionProgress);
+
+  /** 获取所有 batch 列表（按 ID 排序） */
+  const compressedBatchList = computed(() =>
+    Object.values(matrix.value.compressedBatches).sort((a, b) =>
+      a.batchId.localeCompare(b.batchId)
+    )
+  );
+
+  /** 获取所有卷级压缩列表（按卷号排序） */
+  const compressedVolumeList = computed(() =>
+    Object.values(matrix.value.compressedVolumes).sort((a, b) =>
+      a.volumeNumber - b.volumeNumber
+    )
+  );
+
+  function setBatchCompressedMemory(batch: BatchCompressedMemory) {
+    matrix.value.compressedBatches[batch.batchId] = batch;
+  }
+
+  function getBatchCompressedMemory(batchId: string): BatchCompressedMemory | undefined {
+    return matrix.value.compressedBatches[batchId];
+  }
+
+  function removeBatchCompressedMemory(batchId: string) {
+    delete matrix.value.compressedBatches[batchId];
+  }
+
+  function setVolumeCompressedMemory(volume: VolumeCompressedMemory) {
+    matrix.value.compressedVolumes[volume.volumeId] = volume;
+  }
+
+  function getVolumeCompressedMemory(volumeId: string): VolumeCompressedMemory | undefined {
+    return matrix.value.compressedVolumes[volumeId];
+  }
+
+  function removeVolumeCompressedMemory(volumeId: string) {
+    delete matrix.value.compressedVolumes[volumeId];
+  }
+
+  function updateCompressionConfig(config: Partial<MemoryCompressionConfig>) {
+    Object.assign(matrix.value.compressionConfig, config);
+  }
+
+  function updateCompressionProgress(progress: Partial<CompressionProgress>) {
+    Object.assign(matrix.value.compressionProgress, progress);
+  }
+
+  function resetCompressionProgress() {
+    matrix.value.compressionProgress = {
+      active: false, type: "batch", id: "", label: "", percent: 0, step: "",
+    };
   }
 
   // ─── 方法：逐章提取记录 ────────────────────────────
@@ -555,6 +681,9 @@ export const useMemoryStore = defineStore("memory", () => {
     updateRelationship,
     addForeshadowingItem,
     updateForeshadowingStatus,
+    updateForeshadowingPlan,
+    findActiveForeshadowingByIntent,
+    checkOverdueForeshadowings,
     addHardRule,
     addSoftRule,
     addSettingLock,
@@ -581,6 +710,22 @@ export const useMemoryStore = defineStore("memory", () => {
     markChapterUpdated,
     resetMatrix,
     clearTimeline,
+    // 压缩记忆
+    compressedBatches,
+    compressedVolumes,
+    compressedBatchList,
+    compressedVolumeList,
+    compressionConfig,
+    compressionProgress,
+    setBatchCompressedMemory,
+    getBatchCompressedMemory,
+    removeBatchCompressedMemory,
+    setVolumeCompressedMemory,
+    getVolumeCompressedMemory,
+    removeVolumeCompressedMemory,
+    updateCompressionConfig,
+    updateCompressionProgress,
+    resetCompressionProgress,
     // 项目数据隔离
     saveProjectData,
     loadProjectData,

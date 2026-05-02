@@ -228,12 +228,15 @@ export const useChatStore = defineStore("chat", () => {
 
   // 上下文管理开关
   const ctxWritingContent = ref(true);
+  /** 注入已完成章节数量，0=不限制全部注入 */
+  const ctxWritingChapterCount = ref(5);
   const ctxMemoryBank = ref(true);
   const ctxTimeline = ref(false);
   const ctxCausality = ref(false);
   const ctxForeshadowing = ref(false);
   const ctxWorldSetting = ref(false);
   const ctxCharacterCards = ref(false);
+  const ctxCompressedMemory = ref(true);
 
   // ─── 工具调用进度 ──────────────────────────────
   const toolSteps = ref<ToolStep[]>([]);
@@ -289,52 +292,129 @@ export const useChatStore = defineStore("chat", () => {
   function assembleChatContextString(): string {
     const parts: string[] = [];
 
-    // 1. 正文写作
+    // 1. 正文写作 — 有内容的章节正文（按章节编号排序，取前 N 章）
     if (ctxWritingContent.value) {
       const editorStore = useEditorStore();
-      const ch = editorStore.currentChapter;
-      if (ch?.content?.trim()) {
-        const content = ch.content.length > 3000
-          ? ch.content.slice(0, 3000) + '……'
-          : ch.content;
-        parts.push(
-          `===== 正文写作 =====\n【第${ch.number}章 ${ch.title || '无标题'}】\n${content}`
-        );
+      let doneChapters = editorStore.chapters
+        .filter(ch => ch.content?.trim())
+        .sort((a, b) => a.number - b.number);
+      if (ctxWritingChapterCount.value > 0) {
+        doneChapters = doneChapters.slice(0, ctxWritingChapterCount.value);
+      }
+      if (doneChapters.length > 0) {
+        const chapterParts: string[] = [];
+        for (const ch of doneChapters) {
+          // 取前 3000 字符正文
+          const content = ch.content.length > 3000
+            ? ch.content.slice(0, 3000) + '……'
+            : ch.content;
+          chapterParts.push(`【第${ch.number}章 ${ch.title || '无标题'}】\n${content}`);
+        }
+        parts.push('===== 正文写作 =====\n' + chapterParts.join('\n\n'));
       }
     }
 
-    // 2. 记忆库（汇总：时间轴 + 因果 + 伏笔）
+    // 2. 记忆库（角色动态 + 章节摘要 + 伏笔追踪 + 章节大纲 + 章评）
     if (ctxMemoryBank.value) {
       const memoryStore = useMemoryStore();
       const segments: string[] = [];
 
-      const events = memoryStore.timeline.events;
-      const recentEvents = events.slice(-5);
-      if (recentEvents.length > 0) {
-        segments.push('【时间轴事件】');
-        recentEvents.forEach(e => {
-          segments.push(`- 第${e.chapter}章: ${e.description}`);
-        });
+      // 收集所有有提取数据的章节编号并排序
+      const extractions = memoryStore.chapterExtractions;
+      const extractionKeys = Object.keys(extractions).map(Number).sort((a, b) => a - b);
+
+      if (extractionKeys.length > 0) {
+        // 角色动态
+        const charSegments: string[] = [];
+        for (const key of extractionKeys) {
+          const ex = extractions[key];
+          if (ex.characterDynamics?.length) {
+            for (const cd of ex.characterDynamics) {
+              const changes: string[] = [];
+              if (cd.changes.physical) changes.push(`体力:${cd.changes.physical.before}→${cd.changes.physical.after}`);
+              if (cd.changes.mental) changes.push(`心境:${cd.changes.mental.before}→${cd.changes.mental.after}`);
+              if (cd.changes.social) changes.push(`社交:${cd.changes.social.before}→${cd.changes.social.after}`);
+              if (cd.changes.knowledge) changes.push(`知识:${cd.changes.knowledge.before}→${cd.changes.knowledge.after}`);
+              const rels = cd.relationshipChanges?.map(r => `${r.targetName}:${r.from}→${r.to}`).join(', ') || '';
+              charSegments.push(`  - ${cd.name}: ${changes.join(', ')}${cd.triggerEvent ? ` (触发: ${cd.triggerEvent})` : ''}${rels ? ` | 关系: ${rels}` : ''}`);
+            }
+          }
+        }
+        if (charSegments.length > 0) {
+          segments.push('【角色动态】\n' + charSegments.join('\n'));
+        }
+
+        // 章节摘要
+        const summarySegments: string[] = [];
+        for (const key of extractionKeys) {
+          const ex = extractions[key];
+          if (ex.chapterSummary) {
+            const cs = ex.chapterSummary;
+            const sceneText = cs.scenes?.map(s => `    - 场景${s.sceneNumber}: ${s.setting} — ${s.action}${s.emotionalTurn ? ` (情绪: ${s.emotionalTurn})` : ''}`).join('\n') || '';
+            const dialogueText = cs.keyDialogues?.map(d => `    - ${d.characters.join('/')}: "${d.text.slice(0, 80)}"`).join('\n') || '';
+            const worldText = cs.worldRevelations?.map(w => `    - ${w}`).join('\n') || '';
+            const parts2: string[] = [];
+            if (cs.overallSummary) parts2.push(`  概要: ${cs.overallSummary}`);
+            if (sceneText) parts2.push(`  场景:\n${sceneText}`);
+            if (dialogueText) parts2.push(`  关键对话:\n${dialogueText}`);
+            if (worldText) parts2.push(`  世界观揭示:\n${worldText}`);
+            if (parts2.length > 0) {
+              summarySegments.push(`第${ex.chapterNumber}章 ${ex.chapterTitle || ''}:\n${parts2.join('\n')}`);
+            }
+          }
+        }
+        if (summarySegments.length > 0) {
+          segments.push('【章节摘要】\n' + summarySegments.join('\n\n'));
+        }
+
+        // 伏笔追踪
+        const fsSegments: string[] = [];
+        for (const key of extractionKeys) {
+          const ex = extractions[key];
+          if (ex.foreshadowing?.length) {
+            for (const ft of ex.foreshadowing) {
+              const actionLabel = ft.action === 'create' ? '创建' : ft.action === 'recover' ? '回收' : '强化';
+              const parts2: string[] = [`  第${ex.chapterNumber}章 [${actionLabel}]`];
+              if (ft.originalText) parts2.push(`原文: "${ft.originalText.slice(0, 60)}"`);
+              if (ft.intent) parts2.push(`意图: ${ft.intent}`);
+              if (ft.plannedRecoveryVolume) parts2.push(`计划回收: 第${ft.plannedRecoveryVolume}卷`);
+              if (ft.recoveryMethod) parts2.push(`回收方式: ${ft.recoveryMethod}`);
+              if (ft.newClues) parts2.push(`新线索: ${ft.newClues}`);
+              fsSegments.push(parts2.join(' | '));
+            }
+          }
+        }
+        if (fsSegments.length > 0) {
+          segments.push('【伏笔追踪】\n' + fsSegments.join('\n'));
+        }
       }
 
-      const foreshadows = memoryStore.activeForeshadowings;
-      if (foreshadows.length > 0) {
-        segments.push('【活跃伏笔】');
-        foreshadows.slice(0, 5).forEach(f => {
-          segments.push(`- ${f.creation.intent || '未设定意图'} (状态: ${f.status})`);
-        });
+      // 章节大纲
+      const outlines = memoryStore.chapterOutlines;
+      const outlineKeys = Object.keys(outlines).map(Number).sort((a, b) => a - b);
+      if (outlineKeys.length > 0) {
+        const outlineSegments: string[] = [];
+        for (const key of outlineKeys) {
+          const ol = outlines[key];
+          outlineSegments.push(`第${ol.chapterNumber}章 ${ol.chapterTitle || ''}:\n  ${ol.content.slice(0, 300)}${ol.content.length > 300 ? '……' : ''}`);
+        }
+        segments.push('【章节大纲】\n' + outlineSegments.join('\n\n'));
       }
 
-      const pendingNodes = memoryStore.causalityGraph.nodes.filter(n => n.status === 'pending');
-      if (pendingNodes.length > 0) {
-        segments.push('【待解决因果】');
-        pendingNodes.slice(0, 5).forEach(n => {
-          segments.push(`- ${n.originalSnippet ? n.originalSnippet.slice(0, 60) : n.event}`);
-        });
+      // 章评
+      const reviews = memoryStore.chapterReviews;
+      const reviewKeys = Object.keys(reviews).map(Number).sort((a, b) => a - b);
+      if (reviewKeys.length > 0) {
+        const reviewSegments: string[] = [];
+        for (const key of reviewKeys) {
+          const rv = reviews[key];
+          reviewSegments.push(`第${rv.chapterNumber}章 ${rv.chapterTitle || ''}:\n  ${rv.content.slice(0, 300)}${rv.content.length > 300 ? '……' : ''}`);
+        }
+        segments.push('【章评】\n' + reviewSegments.join('\n\n'));
       }
 
       if (segments.length > 0) {
-        parts.push('===== 记忆库 =====\n' + segments.join('\n'));
+        parts.push('===== 记忆库 =====\n' + segments.join('\n\n'));
       }
     }
 
@@ -427,6 +507,51 @@ export const useChatStore = defineStore("chat", () => {
       }
     }
 
+    // 8. 压缩记忆
+    if (ctxCompressedMemory.value) {
+      const memoryStore = useMemoryStore();
+      const segments: string[] = [];
+
+      // 批次压缩
+      const batchList = memoryStore.compressedBatchList;
+      if (batchList.length > 0) {
+        const batchSegments: string[] = [];
+        for (const b of batchList) {
+          if (b.status !== 'done') continue;
+          batchSegments.push(`【${b.batchId} (第${b.chapterRange[0]}~${b.chapterRange[1]}章)】`);
+          if (b.summary) batchSegments.push(`  概要: ${b.summary.slice(0, 200)}`);
+          if (b.characters) batchSegments.push(`  角色动态: ${b.characters.slice(0, 200)}`);
+          if (b.events) batchSegments.push(`  事件动态: ${b.events.slice(0, 200)}`);
+          if (b.foreshadowing) batchSegments.push(`  伏笔追踪: ${b.foreshadowing.slice(0, 200)}`);
+        }
+        if (batchSegments.length > 0) {
+          segments.push('【批次压缩记忆】\n' + batchSegments.join('\n'));
+        }
+      }
+
+      // 卷级压缩
+      const volumeList = memoryStore.compressedVolumeList;
+      if (volumeList.length > 0) {
+        const volSegments: string[] = [];
+        for (const v of volumeList) {
+          if (v.status !== 'done') continue;
+          volSegments.push(`【第${v.volumeNumber}卷】`);
+          if (v.overallSummary) volSegments.push(`  剧情概要: ${v.overallSummary.slice(0, 300)}`);
+          if (v.characterArcs) volSegments.push(`  角色弧光: ${v.characterArcs.slice(0, 200)}`);
+          if (v.keyEvents) volSegments.push(`  关键事件: ${v.keyEvents.slice(0, 200)}`);
+          if (v.causalGraph) volSegments.push(`  因果图: ${v.causalGraph.slice(0, 200)}`);
+          if (v.worldSettings) volSegments.push(`  世界观: ${v.worldSettings.slice(0, 200)}`);
+        }
+        if (volSegments.length > 0) {
+          segments.push('【卷级压缩记忆】\n' + volSegments.join('\n'));
+        }
+      }
+
+      if (segments.length > 0) {
+        parts.push('===== 压缩记忆 =====\n' + segments.join('\n\n'));
+      }
+    }
+
     return parts.join('\n\n');
   }
 
@@ -482,7 +607,7 @@ export const useChatStore = defineStore("chat", () => {
     query_characters: "查询角色数据",
     query_world: "查询世界观设定",
     query_memory: "查询记忆库",
-    query_chapter: "读取当前章节",
+    query_chapter: "读取已完成章节",
   };
 
   async function executeTool(toolId: ToolId): Promise<string> {
@@ -602,6 +727,24 @@ export const useChatStore = defineStore("chat", () => {
 
       case "query_chapter": {
         const ed = useEditorStore();
+        // 优先返回有内容的章节正文（遵循 ctxWritingChapterCount 设置，取前 N 章）
+        let completed = ed.chapters
+          .filter(ch => ch.content?.trim())
+          .sort((a, b) => a.number - b.number);
+        if (ctxWritingChapterCount.value > 0) {
+          completed = completed.slice(0, ctxWritingChapterCount.value);
+        }
+        if (completed.length > 0) {
+          const parts: string[] = [`✍️ 已完成章节正文（共 ${completed.length} 章）：`];
+          for (const ch of completed) {
+            const vol = ed.volumes.find(v => v.id === ch.volumeId);
+            const volLabel = vol ? `第${vol.number}卷 · ` : "";
+            const wordCount = ch.content.replace(/<[^>]*>/g, "").replace(/\s/g, "").length;
+            parts.push(`\n【${volLabel}第${ch.number}章 ${ch.title || '无标题'}】（${wordCount}字）\n${ch.content}`);
+          }
+          return parts.join('\n');
+        }
+        // 无已完成章节时回退到当前章节
         const ch = ed.currentChapter;
         if (!ch || !ch.content?.trim()) return "✍️ 当前章节为空。";
         const wordCount = ch.content.replace(/<[^>]*>/g, "").replace(/\s/g, "").length;
@@ -729,18 +872,16 @@ export const useChatStore = defineStore("chat", () => {
       .filter((m) => m.id !== assistantId) // exclude the placeholder
       .map((m) => ({ role: m.role, content: m.content }));
 
-    // 注入工具查询结果作为上下文（当有工具被触发时，替换旧的被动注入）
+    // 注入上下文（始终注入被动上下文，工具结果为额外补充）
+    const contextStr = assembleChatContextString();
+    if (contextStr) {
+      apiMessages.unshift({ role: "system", content: contextStr });
+    }
     if (toolContextResult) {
       apiMessages.unshift({
         role: "system",
         content: `以下是系统根据你的问题查询到的数据，请基于这些数据回答：\n\n${toolContextResult}`,
       });
-    } else {
-      // 降级：使用传统上下文注入
-      const contextStr = assembleChatContextString();
-      if (contextStr) {
-        apiMessages.unshift({ role: "system", content: contextStr });
-      }
     }
 
     // Prepend system prompt if set
@@ -843,12 +984,14 @@ export const useChatStore = defineStore("chat", () => {
     sessionMaxTokens,
     sessionSystemPrompt,
     ctxWritingContent,
+    ctxWritingChapterCount,
     ctxMemoryBank,
     ctxTimeline,
     ctxCausality,
     ctxForeshadowing,
     ctxWorldSetting,
     ctxCharacterCards,
+    ctxCompressedMemory,
     availableModels,
     currentModelLabel,
     selectFirstAvailable,

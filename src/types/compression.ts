@@ -108,3 +108,68 @@ export interface VolumeCapsule {
   causalSubgraph: string[];
   compressedAt: string;
 }
+
+// ─── 新增：阶梯式记忆压缩类型 ────────────────────────────
+
+/**
+ * 单个 batch 的压缩状态
+ */
+export type BatchCompressStatus = "pending" | "compressing" | "done" | "error";
+
+/**
+ * 每 10 章为一个 batch 的压缩记忆
+ */
+export interface BatchCompressedMemory {
+  batchId: string;           // "batch-01"
+  chapterRange: [number, number]; // [1, 10]
+  volumeId: string;          // 所属卷 ID
+  volumeNumber: number;      // 所属卷号
+  compressedAt: string;
+  status: BatchCompressStatus;
+  error?: string;
+  // AI 浓缩后的结构化记忆
+  characters: string;        // 角色动态摘要（JSON 字符串）
+  events: string;            // 事件动态摘要（JSON 字符串）
+  summary: string;           // 章节摘要浓缩
+  foreshadowing: string;     // 伏笔追踪摘要
+}
+
+/**
+ * 卷级压缩记忆
+ */
+export interface VolumeCompressedMemory {
+  volumeId: string;
+  volumeNumber: number;
+  compressedAt: string;
+  batchIds: string[];        // 该卷包含的 batch ID 列表
+  status: BatchCompressStatus;
+  error?: string;
+  // AI 浓缩后的卷级记忆
+  overallSummary: string;    // 整卷剧情概要
+  characterArcs: string;     // 角色成长弧光
+  keyEvents: string;         // 关键事件链
+  causalGraph: string;       // 因果图摘要
+  worldSettings: string;     // 世界观设定
+}
+
+/**
+ * 压缩配置
+ */
+export interface MemoryCompressionConfig {
+  mode: "auto" | "manual";
+  autoCompressOnExtract: boolean;  // 提取后自动检测并压缩
+  batchSize: number;               // 每批章节数（默认 10）
+}
+
+/**
+ * 压缩进度信息
+ */
+export interface CompressionProgress {
+  active: boolean;
+  type: "batch" | "volume";
+  id: string;               // batch-01 或 volume-001
+  label: string;            // "压缩第1~10章记忆"
+  percent: number;          // 0-100
+  step: string;             // 当前步骤描述
+  error?: string;
+}

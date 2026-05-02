@@ -237,6 +237,111 @@ export const L3_COMPRESSION_PROMPT = `你是一位专业的小说世界观守护
  *   {chaptersText}  — 所有章节内容汇总
  */
 /**
+
+/**
+ * Batch 记忆压缩 Prompt — 将 10 章的提取记忆浓缩为一份
+ *
+ * 占位符:
+ *   {batchId}         — batch-01
+ *   {chapterRange}    — "第1章~第10章"
+ *   {extractedData}   — 10 章的提取数据 JSON 数组
+ */
+export const BATCH_COMPRESSION_PROMPT = `你是一位专业的小说记忆压缩员。请将以下多章的结构化提取记忆合并压缩为一份精炼的浓缩记忆。
+
+【压缩范围】
+{batchId} ({chapterRange})
+
+【提取数据（JSON 格式）】
+{extractedData}
+
+【压缩要求】
+
+请将以上多章的提取数据合并压缩为以下四个部分，要求保留所有重要信息但去除冗余：
+
+1. characters（角色动态）
+   - 合并每个角色在该批次中的完整变化轨迹
+   - 保留: 角色名、最终状态（物理/心理/社交）、关键事件触发
+   - 丢弃: 中间过渡状态
+   - 输出: JSON 数组 [{name, physical, mental, social, keyEvents}]
+
+2. events（事件动态）
+   - 按因果关系串联事件，合并重复事件
+   - 保留: 事件描述、重要性(>=7)、因果链
+   - 输出: JSON 数组 [{eventId, description, importance, causes, effects}]
+
+3. summary（章节摘要）
+   - 用 300-500 字概括该批次的整体剧情走向
+   - 包含: 主要场景、关键转折、情绪走向
+
+4. foreshadowing（伏笔追踪）
+   - 合并所有伏笔，去重，保留最新状态
+   - 保留: id、intent、status、originalText
+   - 输出: JSON 数组 [{id, intent, status, originalText}]
+
+【输出要求】
+- 严格 JSON 格式，不要包含 markdown 代码块标记
+{
+  "characters": [...],
+  "events": [...],
+  "summary": "...",
+  "foreshadowing": [...]
+}`;
+
+/**
+ * 卷级压缩 Prompt — 将卷内所有 batch 浓缩记忆再浓缩
+ *
+ * 占位符:
+ *   {volumeNumber}    — 卷号
+ *   {batchMemories}   — 所有 batch 浓缩记忆的 JSON 数组
+ */
+export const VOLUME_COMPRESSION_PROMPT = `你是一位专业的小说世界观构建师。请将以下卷内所有批次的浓缩记忆进一步提炼为卷级记忆。
+
+【卷号】
+第{volumeNumber}卷
+
+【批次浓缩记忆（JSON 格式）】
+{batchMemories}
+
+【压缩要求】
+
+请将以上所有批次浓缩记忆合并为五个部分，生成整卷级别的全景式记忆：
+
+1. overallSummary（整卷剧情概要）
+   - 用 500-800 字完整概括整卷剧情
+   - 包含: 开篇状态、核心冲突、关键转折、结局状态
+   - 要体现剧情推进的层次感
+
+2. characterArcs（角色成长弧光）
+   - 每个主要角色一条弧线
+   - 包含: 初始状态→关键事件→成长/转变→最终状态
+   - 输出: JSON 数组 [{name, arc: "从...到..."}]
+
+3. keyEvents（关键事件链）
+   - 按时间顺序列出该卷最重要的 10-15 个事件
+   - 标注事件之间的因果关系
+   - 输出: JSON 数组 [{description, importance, causedBy, leadsTo}]
+
+4. causalGraph（因果图摘要）
+   - 提取该卷的核心因果链
+   - A→B→C 的形式展示主线逻辑
+   - 输出: 字符串
+
+5. worldSettings（世界观设定）
+   - 该卷揭示或确认的世界设定
+   - 新引入的规则、地点、势力等
+   - 输出: JSON 数组 [{category, content}]
+
+【输出要求】
+- 严格 JSON 格式，不要包含 markdown 代码块标记
+{
+  "overallSummary": "...",
+  "characterArcs": [...],
+  "keyEvents": [...],
+  "causalGraph": "...",
+  "worldSettings": [...]
+}`;
+
+/**
  * 深度校验 Prompt — AI 全量五维分析
  *
  * 结合章节正文与五维记忆矩阵数据，执行 AI 驱动的交叉验证。

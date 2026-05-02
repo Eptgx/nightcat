@@ -669,13 +669,24 @@ function renderMarkdown(text: string): string {
                   <span class="context-card-icon">✍️</span>
                   <div class="context-card-info">
                     <span class="context-card-title">正文写作</span>
-                    <span class="context-card-desc">当前章节内容，让 AI 了解写作进度</span>
+                    <span class="context-card-desc">有正文内容的章节（按章号顺序取前N章），让 AI 掌握完整故事脉络</span>
                   </div>
                 </div>
-                <label class="toggle-switch">
-                  <input type="checkbox" v-model="chat.ctxWritingContent" />
-                  <span class="toggle-slider"></span>
-                </label>
+                <div class="context-card-right">
+                  <div class="chapter-count-input">
+                    <input
+                      type="number" min="0" max="999" step="1"
+                      v-model.number="chat.ctxWritingChapterCount"
+                      class="count-num"
+                      title="注入章节数量，0=不限制"
+                    />
+                    <span class="count-label">章</span>
+                  </div>
+                  <label class="toggle-switch">
+                    <input type="checkbox" v-model="chat.ctxWritingContent" />
+                    <span class="toggle-slider"></span>
+                  </label>
+                </div>
               </div>
               <div class="context-card">
                 <div class="context-card-left">
@@ -743,6 +754,19 @@ function renderMarkdown(text: string): string {
                 </label>
               </div>
               <div class="context-card">
+                <div class="context-card-left">
+                  <span class="context-card-icon">🧠</span>
+                  <div class="context-card-info">
+                    <span class="context-card-title">压缩记忆</span>
+                    <span class="context-card-desc">批次/卷级浓缩记忆，提供全局剧情脉络</span>
+                  </div>
+                </div>
+                <label class="toggle-switch">
+                  <input type="checkbox" v-model="chat.ctxCompressedMemory" />
+                  <span class="toggle-slider"></span>
+                </label>
+              </div>
+<div class="context-card">
                 <div class="context-card-left">
                   <span class="context-card-icon">👤</span>
                   <div class="context-card-info">
@@ -1615,6 +1639,49 @@ function renderMarkdown(text: string): string {
   align-items: center;
   gap: 12px;
   min-width: 0;
+  flex: 1;
+}
+
+.context-card-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.chapter-count-input {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.count-num {
+  width: 48px;
+  padding: 3px 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(0, 0, 0, 0.2);
+  color: inherit;
+  font-size: 12px;
+  font-family: inherit;
+  text-align: center;
+  outline: none;
+  -moz-appearance: textfield;
+}
+
+.count-num::-webkit-inner-spin-button,
+.count-num::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.count-num:focus {
+  border-color: rgba(196, 92, 72, 0.4);
+}
+
+.count-label {
+  font-size: 11px;
+  opacity: 0.5;
 }
 
 .context-card-icon {

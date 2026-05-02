@@ -20,6 +20,7 @@ import type {
 } from "../types/validation";
 import type { LocalIssue } from "../engine/validation-trigger";
 import { generateIssueId, generateReportId } from "../types/validation";
+import { syncToDB } from "../api/storage/database-service";
 
 const STORAGE_KEY = "nightcat-validation";
 
@@ -91,7 +92,7 @@ export const useValidationStore = defineStore("validation", () => {
   }
 
   function saveConfig() {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(config.value));
+    syncToDB(STORAGE_KEY, config.value);
   }
 
   watch(config, saveConfig, { deep: true });
@@ -129,7 +130,7 @@ export const useValidationStore = defineStore("validation", () => {
   }
 
   function saveHistoryToProject(targetProjectId: string) {
-    localStorage.setItem(`nightcat-${targetProjectId}-validation-history`, JSON.stringify(reports.value));
+    syncToDB(`nightcat-${targetProjectId}-validation-history`, reports.value);
   }
 
   /** 保存当前校验数据到指定项目，再加载目标项目的数据 */
@@ -160,7 +161,7 @@ export const useValidationStore = defineStore("validation", () => {
 
   // 自动持久化历史报告（写入当前项目的 key）
   watch(reports, (val) => {
-    localStorage.setItem(`nightcat-${projectId}-validation-history`, JSON.stringify(val));
+    syncToDB(`nightcat-${projectId}-validation-history`, val);
   }, { deep: true });
 
   // ─── 计算属性 ──────────────────────────────────────
@@ -452,7 +453,13 @@ export const useValidationStore = defineStore("validation", () => {
   function clearHistory() {
     reports.value = [];
     lastDeepValidation.value = null;
-    localStorage.removeItem(`nightcat-${projectId}-validation-history`);
+    const key = `nightcat-${projectId}-validation-history`;
+    localStorage.removeItem(key);
+    // 同时从 SQLite 删除
+    import("../api/storage/database-service").then(({ useDatabaseService }) => {
+      const svc = useDatabaseService();
+      if (svc.ready) svc.removeItem(key);
+    });
   }
 
   return {

@@ -10,8 +10,6 @@ import { useMemoryStore } from "../../stores/memory";
 import { hasRecoveryData, getRecoverySnapshot } from "../../engine/recovery";
 import {
   downloadFullManuscript,
-  downloadCharacterBible,
-  downloadForeshadowingTracker,
   parseMarkdownChapters,
   downloadImportTemplate,
 } from "../../api/export/export-engine";
@@ -55,6 +53,7 @@ const aiPanel = ref({
 // ─── Layer 1 实时校验 ────────────────────────────
 
 const val = useValidationStore();
+const memory = useMemoryStore();
 
 /** 带防抖的 Layer 1 校验处理器 */
 function stripHtmlToPlainText(html: string): string {
@@ -222,9 +221,8 @@ function closeExportDropdown() {
 }
 
 /** 处理导出 */
-async function handleExport(type: "manuscript" | "bible" | "tracker") {
+async function handleExport(type: "manuscript" | "template") {
   closeExportDropdown();
-  const memory = useMemoryStore();
 
   switch (type) {
     case "manuscript":
@@ -243,11 +241,8 @@ async function handleExport(type: "manuscript" | "bible" | "tracker") {
         })),
       });
       break;
-    case "bible":
-      await downloadCharacterBible(memory.characters);
-      break;
-    case "tracker":
-      await downloadForeshadowingTracker(memory.foreshadowing);
+    case "template":
+      await downloadImportTemplate();
       break;
   }
 }
@@ -293,12 +288,6 @@ async function handleCopyContent() {
       setTimeout(() => { copySuccess.value = false; }, 2000);
     } catch { /* 静默失败 */ }
   }
-}
-
-/** 下载导入模板 */
-async function handleDownloadTemplate() {
-  closeExportDropdown();
-  await downloadImportTemplate();
 }
 
 /** 处理导入 */
@@ -493,6 +482,8 @@ function startAutoSave() {
     editor.saveChapter();
     // 同时保存到本地文件系统（静默失败）
     editor.saveChapterToFS().catch(() => {});
+    // 将完整编辑器数据（卷、章节元数据等）写入文件系统作为冗余备份
+    editor.flushToFS();
   }, 30000);
 }
 
@@ -511,6 +502,9 @@ function handleVisibilityChange() {
 
 function handleBeforeUnload() {
   editor.saveChapter();
+  // 退出时同步写入文件系统，确保数据不丢失
+  editor.flushToFS();
+  editor.saveChapterToFS().catch(() => {});
 }
 
 // ─── Ctrl+Shift+V 深度校验快捷键 ─────────────────
@@ -548,6 +542,8 @@ onUnmounted(() => {
   document.removeEventListener("keydown", handleKeydown);
 });
 
+	const overdueAlert = ref("");
+
 // Watch for chapter switch to trigger Layer 2 and restart auto-save
 watch(
   () => editor.currentChapterId,
@@ -555,6 +551,11 @@ watch(
     startAutoSave();
     if (val.config.layer2.enabled && val.config.layer2.triggerOnChapterSwitch) {
       val.triggerLayer2("auto");
+    }
+    // 检查到期伏笔
+    const currentCh = editor.currentChapter;
+    if (currentCh) {
+      overdueAlert.value = memory.checkOverdueForeshadowings(currentCh.number);
     }
   }
 );
@@ -601,8 +602,7 @@ function handleDragStart(index: number, volId: string) {
   dragVolId.value = volId;
 }
 
-function handleDragOver(e: DragEvent, index: number, volId: string) {
-  e.preventDefault();
+function handleDrop(e: DragEvent, index: number, volId: string) {
   if (dragIndex.value === null || dragVolId.value !== volId || dragIndex.value === index) return;
   const volChapters = editor.chapters.filter((c) => c.volumeId === volId);
   const newChapters = [...volChapters];
@@ -612,6 +612,7 @@ function handleDragOver(e: DragEvent, index: number, volId: string) {
   const reordered = newChapters.map((c, i) => ({ ...c, number: i + 1 }));
   editor.reorderChapters([...otherChapters, ...reordered]);
   dragIndex.value = index;
+  handleDragEnd();
 }
 
 function handleDragEnd() {
@@ -663,7 +664,7 @@ function handleDragEnd() {
             </template>
             <div class="volume-actions">
               <button class="chapter-btn" title="重命名" @click.stop="startRenameVolume(volume)">✏️</button>
-              <button v-if="editor.volumes.length > 1" class="chapter-btn" title="删除" @click.stop="editor.deleteVolume(volume.id)">🗑️</button>
+              <button class="chapter-btn" title="删除" @click.stop="editor.deleteVolume(volume.id)">🗑️</button>
             </div>
           </div>
 
@@ -673,13 +674,17 @@ function handleDragEnd() {
               :key="chapter.id"
               class="chapter-item"
               :class="{ active: chapter.id === editor.currentChapterId }"
-              draggable="true"
-              @dragstart="handleDragStart(index, volume.id)"
-              @dragover="handleDragOver($event, index, volume.id)"
+              @dragover.prevent
+              @dragenter.prevent
+              @drop="handleDrop($event, index, volume.id)"
               @dragend="handleDragEnd()"
               @click="editor.setCurrentChapter(chapter.id)"
             >
-              <div class="chapter-drag-handle">⋮⋮</div>
+              <div
+                class="chapter-drag-handle"
+                draggable="true"
+                @dragstart="handleDragStart(index, volume.id)"
+              >⋮⋮</div>
               <div class="chapter-info">
                 <div v-if="editingChapterId === chapter.id" class="chapter-edit">
                   <input
@@ -697,13 +702,17 @@ function handleDragEnd() {
               </div>
               <div class="chapter-actions">
                 <button class="chapter-btn" title="重命名" @click.stop="startRenameChapter(chapter)">✏️</button>
-                <button v-if="editor.chapters.length > 1" class="chapter-btn" title="删除" @click.stop="editor.deleteChapter(chapter.id)">🗑️</button>
+                <button class="chapter-btn" title="删除" @click.stop="editor.deleteChapter(chapter.id)">🗑️</button>
               </div>
             </div>
-            <button class="new-chapter-btn-inline" @click="editor.createChapter(volume.id)">
-              + 新建章节
-            </button>
           </div>
+          <button
+            v-if="volume.id === editor.volumes[editor.volumes.length - 1]?.id"
+            class="new-chapter-btn-inline"
+            @click.stop="editor.createChapter()"
+          >
+            + 新建章节
+          </button>
         </div>
         <button class="new-volume-btn" @click="editor.createVolume()">
           + 新建卷
@@ -713,6 +722,21 @@ function handleDragEnd() {
     </aside>
 
     <div class="editor-main">
+      <!-- 到期伏笔提醒 -->
+      <Transition name="fade">
+        <div
+          v-if="overdueAlert"
+          class="overdue-banner"
+          :style="{
+            background: ui.currentTheme.colors.warning + '22',
+            borderBottom: '1px solid ' + ui.currentTheme.colors.warning + '44',
+            color: ui.currentTheme.colors.text,
+          }"
+        >
+          <span class="overdue-text">{{ overdueAlert }}</span>
+          <button class="overdue-close" :style="{ color: ui.currentTheme.colors.textMuted }" @click="overdueAlert = ''">✕</button>
+        </div>
+      </Transition>
       <div class="editor-header" :style="{
         borderBottom: '1px solid ' + ui.currentTheme.colors.border,
       }">
@@ -786,14 +810,8 @@ function handleDragEnd() {
               <button class="export-option" @click="handleExport('manuscript')">
                 📄 导出完整手稿
               </button>
-              <button class="export-option" @click="handleExport('bible')">
-                👤 导出角色设定书
-              </button>
-              <button class="export-option" @click="handleExport('tracker')">
-                🔗 导出伏笔追踪表
-              </button>
               <div class="export-divider" />
-              <button class="export-option" @click="closeExportDropdown(); handleDownloadTemplate()">
+              <button class="export-option" @click="handleExport('template')">
                 📋 下载导入模板
               </button>
             </div>
@@ -1097,6 +1115,8 @@ function handleDragEnd() {
   transition: all 0.2s;
   font-size: 12px;
   border: 1px solid transparent;
+  user-select: none;
+  -webkit-user-select: none;
 }
 .chapter-item:hover {
   background: rgba(255,255,255,0.05);
@@ -1503,6 +1523,51 @@ function handleDragEnd() {
 }
 .copy-toast-enter-from,
 .copy-toast-leave-to {
+  opacity: 0;
+}
+
+/* ── 到期伏笔提醒横幅 ── */
+
+.overdue-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-line;
+}
+
+.overdue-text {
+  flex: 1;
+}
+
+.overdue-close {
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  font-size: 12px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.2s;
+}
+
+.overdue-close:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity 0.2s ease;
+}
+
+.fade-enter-from,
+.fade-leave-to {
   opacity: 0;
 }
 </style>

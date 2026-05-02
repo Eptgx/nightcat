@@ -1,6 +1,7 @@
 import { defineStore } from "pinia";
 import { ref, computed } from "vue";
 import { useLocalFS } from "../api/storage/local-fs";
+import { useDatabaseService } from "../api/storage/database-service";
 import type { ProjectConfig, VolumeMeta } from "../types/novel";
 
 // useEditorStore 在方法内按需引入，避免初始化循环依赖
@@ -65,20 +66,125 @@ export const useProjectStore = defineStore("project", () => {
   const fsReady = ref(false);
   const projectDir = ref("");
 
+  // 应用启动时自动初始化文件系统（加载已保存的项目配置）
+  initFileSystem().catch(err =>
+    console.error("[ProjectStore] 启动初始化失败:", err)
+  );
+
+  /**
+   * 从 Tauri 应用数据目录读取持久化的路径配置。
+   * 此文件存储在 appDataDir/.nightcat-settings.json，跨安装持续存在。
+   */
+  async function readPersistedSettings(): Promise<string> {
+    if (!useLocalFS().isTauri) return "";
+    try {
+      const { appDataDir, join } = await import("@tauri-apps/api/path");
+      const { readTextFile } = await import("@tauri-apps/plugin-fs");
+      const settingsPath = await join(await appDataDir(), ".nightcat-settings.json");
+      const content = await readTextFile(settingsPath);
+      const data = JSON.parse(content);
+      return data.projectDataPath || "";
+    } catch { return ""; }
+  }
+
+  /**
+   * 将路径配置持久化到文件系统（appDataDir/.nightcat-settings.json），
+   * 确保重装应用后路径设置不丢失。
+   */
+  async function persistSettings(path: string): Promise<void> {
+    if (!useLocalFS().isTauri) return;
+    try {
+      const { appDataDir, join } = await import("@tauri-apps/api/path");
+      const { writeTextFile, mkdir } = await import("@tauri-apps/plugin-fs");
+      const baseDir = await appDataDir();
+      const settingsPath = await join(baseDir, ".nightcat-settings.json");
+      try { await mkdir(baseDir, { recursive: true }); } catch {}
+      await writeTextFile(settingsPath, JSON.stringify({ projectDataPath: path }, null, 2));
+    } catch { /* 路径配置持久化失败，不影响应用正常运行 */ }
+  }
+
+  // ─── SQLite 项目数据同步 ─────────────────────────
+
+  const PROJECT_DB_KEY = "nightcat-projects";
+
+  /** 同步项目元数据到 SQLite + localStorage */
+  async function syncProjectToDB(): Promise<void> {
+    try {
+      const data = {
+        projects: projects.value,
+        currentProjectId: currentProjectId.value,
+      };
+      try { localStorage.setItem(PROJECT_DB_KEY, JSON.stringify(data)); } catch {}
+      const svc = useDatabaseService();
+      if (svc.ready) {
+        await svc.setJSON(PROJECT_DB_KEY, data);
+      }
+    } catch (err) {
+      console.warn("[ProjectStore] SQLite 同步失败:", err);
+    }
+  }
+
+  /** 从 SQLite 加载项目元数据，覆盖内存状态 */
+  async function loadProjectFromDB(): Promise<void> {
+    try {
+      const svc = useDatabaseService();
+      if (!svc.ready) return;
+      const dbData = await svc.getJSON<{ projects: NovelProject[]; currentProjectId: string }>(PROJECT_DB_KEY);
+      if (!dbData || !dbData.projects || dbData.projects.length === 0) return;
+      projects.value = dbData.projects;
+      currentProjectId.value = dbData.currentProjectId || projects.value[0].id;
+    } catch { /* ignore */ }
+  }
+
+  // 启动时从 localStorage/SQLite 加载项目元数据
+  //（放在函数声明之后执行，确保 PROJECT_DB_KEY 已定义）
+  (async () => {
+    try {
+      const svc = useDatabaseService();
+      if (svc.ready) {
+        // 优先从 localStorage 加载备份
+        try {
+          const raw = localStorage.getItem(PROJECT_DB_KEY);
+          if (raw) {
+            const data = JSON.parse(raw);
+            if (data.projects && data.projects.length > 0) {
+              projects.value = data.projects;
+              currentProjectId.value = data.currentProjectId || projects.value[0].id;
+              return;
+            }
+          }
+        } catch { /* ignore */ }
+        // localStorage 无数据时从 SQLite 加载
+        await loadProjectFromDB();
+      }
+    } catch { /* ignore */ }
+  })();
+
   /** 初始化文件系统（自动使用用户配置的项目数据路径） */
   async function initFileSystem(dir?: string) {
     const fs = useLocalFS();
 
-    const targetDir = dir || (() => {
+    // 路径优先级：传入参数 > 文件系统持久化配置 > localStorage > appDataDir 默认
+    let targetDir = dir;
+    if (!targetDir) {
+      try { targetDir = localStorage.getItem("nightcat-project-data-path") || ""; } catch {}
+    }
+    if (!targetDir && fs.isTauri) {
+      targetDir = await readPersistedSettings();
+    }
+    if (!targetDir && fs.isTauri) {
       try {
-        const saved = localStorage.getItem("nightcat-project-data-path");
-        return saved || "";
-      } catch { return ""; }
-    })();
+        const { appDataDir } = await import("@tauri-apps/api/path");
+        targetDir = await appDataDir();
+      } catch {}
+    }
 
     if (targetDir) {
       projectDir.value = targetDir;
       fs.setBasePath(targetDir);
+      // 同步到两处持久化存储，确保一致性
+      try { localStorage.setItem("nightcat-project-data-path", targetDir); } catch {}
+      await persistSettings(targetDir);
     }
 
     try {
@@ -89,6 +195,18 @@ export const useProjectStore = defineStore("project", () => {
         // 写入初始配置文件
         const config = buildConfig();
         await fs.writeConfig(JSON.stringify(config, null, 2));
+      } else {
+        // 配置文件已存在 → 加载配置并同步到内存 store
+        const loaded = await loadConfig();
+        if (loaded) {
+          const idx = projects.value.findIndex((p) => p.id === loaded.project.id);
+          if (idx >= 0) {
+            projects.value[idx] = { ...loaded.project };
+          } else {
+            projects.value.unshift(loaded.project);
+            currentProjectId.value = loaded.project.id;
+          }
+        }
       }
       fsReady.value = true;
     } catch (err) {
@@ -127,8 +245,16 @@ export const useProjectStore = defineStore("project", () => {
   async function saveConfig() {
     const fs = useLocalFS();
     try {
+      // 若文件系统尚未就绪，自动初始化
+      if (!fsReady.value) {
+        const savedDir = localStorage.getItem("nightcat-project-data-path") || "";
+        await initFileSystem(savedDir);
+        if (!fsReady.value) return;
+      }
       const config = buildConfig();
       await fs.writeConfig(JSON.stringify(config, null, 2));
+      // 同步到 SQLite
+      syncProjectToDB();
     } catch (err) {
       console.error("[ProjectFS] 保存配置失败:", err);
     }
@@ -322,12 +448,18 @@ export const useProjectStore = defineStore("project", () => {
       memory.saveProjectData(currentProjectId.value);
       validation.saveProjectData(currentProjectId.value);
 
+      // 同步项目切换前的状态到 SQLite
+      syncProjectToDB();
+
       currentProjectId.value = id;
 
       // 加载目标项目的所有数据
       editor.loadProjectData(id);
       memory.loadProjectData(id);
       validation.loadProjectData(id);
+
+      // 同步切换后的状态到 SQLite
+      syncProjectToDB();
     }
   }
 
@@ -357,6 +489,9 @@ export const useProjectStore = defineStore("project", () => {
       saveConfig();
     }
 
+    // 同步到 SQLite
+    syncProjectToDB();
+
     return newProject;
   }
 
@@ -382,6 +517,10 @@ export const useProjectStore = defineStore("project", () => {
         ...updates,
         updatedAt: new Date().toISOString(),
       };
+      // 立即持久化到文件系统
+      saveConfig();
+      // 同步到 SQLite
+      syncProjectToDB();
     }
   }
 
@@ -393,6 +532,10 @@ export const useProjectStore = defineStore("project", () => {
         ...updates,
         updatedAt: new Date().toISOString(),
       };
+      // 立即持久化到文件系统
+      saveConfig();
+      // 同步到 SQLite
+      syncProjectToDB();
     }
   }
 
@@ -409,6 +552,7 @@ export const useProjectStore = defineStore("project", () => {
     fsReady,
     projectDir,
     initFileSystem,
+    persistSettings,
     loadConfig,
     saveConfig,
     syncChapterToFS,
@@ -418,6 +562,9 @@ export const useProjectStore = defineStore("project", () => {
     loadVolumeMeta,
     saveProjectToFS,
     saveMemoryToFS,
+    // SQLite 项目同步
+    syncProjectToDB,
+    loadProjectFromDB,
     // 原有方法
     switchProject,
     createProject,

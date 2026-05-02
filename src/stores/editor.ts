@@ -1,6 +1,8 @@
 import { defineStore } from "pinia";
 import { ref, computed } from "vue";
 import { useProjectStore } from "./project";
+import { useLocalFS } from "../api/storage/local-fs";
+import { useDatabaseService, type EditorDataPayload } from "../api/storage/database-service";
 import {
   saveRecoverySnapshot,
   clearRecoverySnapshot,
@@ -77,6 +79,7 @@ function generateVersionId(): string {
 }
 
 const VERSIONS_KEY = "nightcat-versions";
+const EDITOR_DATA_FILE = "editor-data.json";
 
 function loadVersionsFromStorage(): ChapterVersion[] {
   try {
@@ -129,15 +132,17 @@ export const useEditorStore = defineStore("editor", () => {
     return `nightcat-${projectId}-${suffix}`;
   }
 
-  const volumes = ref<Volume[]>([
-    {
-      id: "vol-001",
-      number: 1,
-      title: "序章：故事的开始",
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    },
-  ]);
+  const volumes = ref<Volume[]>(
+    loadFromStorage<Volume[]>(storageKey("volumes"), [
+      {
+        id: "vol-001",
+        number: 1,
+        title: "序章：故事的开始",
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+    ])
+  );
 
   const chapters = ref<Chapter[]>(
     loadFromStorage<Chapter[]>(storageKey("chapters"), [
@@ -158,13 +163,37 @@ export const useEditorStore = defineStore("editor", () => {
   const currentChapterId = ref(
     loadFromStorage<string>(storageKey("current-chapter"), "ch-001")
   );
-  const expandedVolumes = ref<Set<string>>(new Set(["vol-001"]));
+  const expandedVolumes = ref<Set<string>>(
+    new Set(loadFromStorage<string[]>(storageKey("expanded-volumes"), ["vol-001"]))
+  );
 
   // Version history
   const versions = ref<ChapterVersion[]>(loadVersionsFromStorage());
   const showHistory = ref(false);
 
   // Restore editorContent from current chapter after loading persisted data
+  // 清理不属于任何已存在卷的孤立章节
+  const validVolIds = new Set(volumes.value.map((v) => v.id));
+  if (chapters.value.some((c) => !validVolIds.has(c.volumeId))) {
+    chapters.value = chapters.value.filter((c) => validVolIds.has(c.volumeId));
+  }
+  // 全局重编号，确保存量数据也使用全局连续编号
+  chapters.value.forEach((c, i) => { c.number = i + 1; });
+  // 确保 currentChapterId 指向有效章节
+  if (!chapters.value.find((c) => c.id === currentChapterId.value)) {
+    currentChapterId.value = chapters.value[0]?.id ?? "ch-001";
+  }
+  // 根据已有数据同步 ID 计数器，防止新创建的 ID 与存量数据冲突
+  const maxChNum = chapters.value.reduce((max, c) => {
+    const m = c.id.match(/^ch-(\d+)$/);
+    return m ? Math.max(max, parseInt(m[1], 10)) : max;
+  }, 0);
+  chapterCounter = Math.max(chapterCounter, maxChNum);
+  const maxVolNum = volumes.value.reduce((max, v) => {
+    const m = v.id.match(/^vol-(\d+)$/);
+    return m ? Math.max(max, parseInt(m[1], 10)) : max;
+  }, 0);
+  volumeCounter = Math.max(volumeCounter, maxVolNum);
   const initChapter = chapters.value.find((c) => c.id === currentChapterId.value);
   const editorContent = ref(initChapter?.content ?? "");
 
@@ -172,11 +201,157 @@ export const useEditorStore = defineStore("editor", () => {
     localStorage.setItem(VERSIONS_KEY, JSON.stringify(versions.value));
   }
 
+  /** 数据版本号：递增表示 store 发生过修改，防止异步 init 覆盖用户操作 */
+  let dataVersion = 0;
+
   function persistChapters() {
+    dataVersion++;
     saveToStorage(storageKey("chapters"), chapters.value);
     saveToStorage(storageKey("current-chapter"), currentChapterId.value);
     saveToStorage(storageKey("volumes"), volumes.value);
+    saveToStorage(storageKey("expanded-volumes"), Array.from(expandedVolumes.value));
+    // SQLite 同步（静默异步，不阻塞 UI）
+    syncEditorToDatabase();
   }
+
+  /** 将编辑器数据（卷、章节、当前章节等）写入文件系统 editor-data.json */
+  async function persistChaptersToFS(): Promise<void> {
+    try {
+      const projectStore = useProjectStore();
+      if (!projectStore.fsReady) return;
+      const fs = useLocalFS();
+      await fs.writeTextFile(EDITOR_DATA_FILE, JSON.stringify({
+        volumes: volumes.value,
+        chapters: chapters.value.map((c) => ({
+          id: c.id,
+          volumeId: c.volumeId,
+          number: c.number,
+          title: c.title,
+          content: c.content,
+          wordCount: c.wordCount,
+          status: c.status,
+          createdAt: c.createdAt,
+          updatedAt: c.updatedAt,
+        })),
+        currentChapterId: currentChapterId.value,
+        expandedVolumes: Array.from(expandedVolumes.value),
+      }, null, 2));
+    } catch {
+      // 文件系统写入失败不阻塞 UI
+    }
+  }
+
+  // ─── SQLite 数据库持久化 ────────────────────────────
+
+  /** 同步编辑器数据到 SQLite 数据库（静默异步，不阻塞 UI） */
+  async function syncEditorToDatabase(targetProjectId?: string): Promise<void> {
+    const pid = targetProjectId ?? projectId;
+    try {
+      const svc = useDatabaseService();
+      if (!svc.ready) return;
+      await svc.saveEditorData(pid, {
+        volumes: volumes.value,
+        chapters: chapters.value as unknown[],
+        currentChapterId: currentChapterId.value,
+        expandedVolumes: Array.from(expandedVolumes.value),
+      });
+    } catch (err) {
+      console.warn("[EditorStore] SQLite 同步失败:", err);
+    }
+  }
+
+  /** 从持久化层加载编辑器数据
+   *
+   * 加载策略（按优先级）：
+   * 1. 优先从 SQLite 读取合并数据
+   * 2. SQLite 无数据时，回退到 localStorage 合并键
+   * 3. 如果 localStorage 独立键已有更新的数据（通过 updatedAt 比较），
+   *    保留 localStorage 数据，同时将最新数据写回 SQLite 以保持同步
+   */
+  async function loadEditorFromDatabase(): Promise<void> {
+    // 记录当前版本号，如果异步加载过程中 store 已被用户修改则放弃加载
+    const versionAtStart = dataVersion;
+    let dbData: EditorDataPayload | null = null;
+
+    // 1. 优先从 SQLite 加载
+    try {
+      const svc = useDatabaseService();
+      if (svc.ready) {
+        dbData = await svc.loadEditorData(projectId);
+      }
+    } catch { /* SQLite 不可用，静默降级 */ }
+
+    // 2. SQLite 无数据时，回退到 localStorage 合并键
+    if (!dbData) {
+      try {
+        const raw = localStorage.getItem(`nightcat-editor:${projectId}`);
+        if (raw) dbData = JSON.parse(raw) as EditorDataPayload;
+      } catch { /* ignore */ }
+    }
+
+    if (!dbData) return;
+
+    // 防止异步操作期间用户已修改 store，覆盖用户操作
+    if (dataVersion !== versionAtStart) return;
+
+    // 3. 比较时间戳：保留 localStorage 独立键中更新的数据
+    //    防止因 SQLite 写入失败/陈旧导致内容被覆盖丢失
+    const localChapters = loadFromStorage<Chapter[]>(storageKey("chapters"), []);
+    const localVolumes = loadFromStorage<Volume[]>(storageKey("volumes"), []);
+
+    if (localChapters.length > 0 && localVolumes.length > 0) {
+      // 计算现有数据的最新时间戳
+      const localMaxUpdated = localChapters.reduce((max, c) => {
+        const t = new Date(c.updatedAt).getTime();
+        return t > max ? t : max;
+      }, 0);
+
+      // 计算加载数据的最新时间戳
+      const dbChapters = (dbData.chapters as Chapter[]) || [];
+      const dbMaxUpdated = dbChapters.reduce((max, c) => {
+        const t = new Date(c.updatedAt).getTime();
+        return t > max ? t : max;
+      }, 0);
+
+      // 如果 localStorage 数据更新，保留它并同步写回 SQLite
+      if (localMaxUpdated > dbMaxUpdated) {
+        const validVolIds = new Set(volumes.value.map((v) => v.id));
+        chapters.value = localChapters.filter((c) => validVolIds.has(c.volumeId));
+        volumes.value = localVolumes;
+        currentChapterId.value = loadFromStorage<string>(
+          storageKey("current-chapter"),
+          chapters.value[0]?.id ?? "ch-001"
+        );
+        editorContent.value =
+          chapters.value.find((c) => c.id === currentChapterId.value)?.content ?? "";
+        // 将最新数据写回 SQLite 以修复不一致
+        syncEditorToDatabase().catch(() => {});
+        return;
+      }
+    }
+
+    // 4. SQLite/merged 键数据更新 → 使用它
+    volumes.value = (dbData.volumes as Volume[]) || [];
+    chapters.value = (dbData.chapters as Chapter[]) || [];
+    currentChapterId.value =
+      dbData.currentChapterId || chapters.value[0]?.id || "ch-001";
+    expandedVolumes.value = new Set(dbData.expandedVolumes || []);
+
+    const initCh = chapters.value.find((c) => c.id === currentChapterId.value);
+    editorContent.value = initCh?.content ?? "";
+
+    // 同步回 localStorage 保持一致性
+    saveToStorage(storageKey("volumes"), volumes.value);
+    saveToStorage(storageKey("chapters"), chapters.value);
+    saveToStorage(storageKey("current-chapter"), currentChapterId.value);
+    saveToStorage(
+      storageKey("expanded-volumes"),
+      Array.from(expandedVolumes.value)
+    );
+  }
+
+  // 启动时从持久化层加载编辑器数据（覆盖默认值）
+  loadEditorFromDatabase();
 
   /** 保存当前编辑器数据到指定项目 */
   function saveProjectData(targetProjectId: string) {
@@ -184,6 +359,8 @@ export const useEditorStore = defineStore("editor", () => {
     saveToStorage(`nightcat-${targetProjectId}-volumes`, volumes.value);
     saveToStorage(`nightcat-${targetProjectId}-current-chapter`, currentChapterId.value);
     saveToStorage(`nightcat-${targetProjectId}-versions`, versions.value);
+    // 同步到 SQLite
+    syncEditorToDatabase(targetProjectId);
   }
 
   /** 加载指定项目的编辑器数据 */
@@ -220,14 +397,36 @@ export const useEditorStore = defineStore("editor", () => {
       []
     );
 
-    chapters.value = chs;
-    volumes.value = vols;
+    // 清理不属于已存在卷的孤立章节
+    const volIds = new Set(vols.map((v) => v.id));
+    chapters.value = chs.filter((c) => volIds.has(c.volumeId));
+    // 全局重编号
+    chapters.value.forEach((c, i) => { c.number = i + 1; });
+    // 同步 ID 计数器，防止新创建章节 ID 冲突
+    const maxChNum = chapters.value.reduce((max, c) => {
+      const m = c.id.match(/^ch-(\d+)$/);
+      return m ? Math.max(max, parseInt(m[1], 10)) : max;
+    }, 0);
+    chapterCounter = Math.max(chapterCounter, maxChNum);
+    const maxVolNum = volumes.value.reduce((max, v) => {
+      const m = v.id.match(/^vol-(\d+)$/);
+      return m ? Math.max(max, parseInt(m[1], 10)) : max;
+    }, 0);
+    volumeCounter = Math.max(volumeCounter, maxVolNum);
+    volumes.value = vols.sort((a, b) => a.number - b.number);
     currentChapterId.value = curCh;
     versions.value = vers;
-    expandedVolumes.value = new Set(vols.length > 0 ? [vols[0].id] : ["vol-001"]);
+    expandedVolumes.value = new Set(
+      loadFromStorage<string[]>(storageKey("expanded-volumes"),
+        volumes.value.length > 0 ? [volumes.value[0].id] : ["vol-001"]
+      )
+    );
     editorContent.value = chs.find((c) => c.id === curCh)?.content ?? "";
     showHistory.value = false;
     lastAutoSaveMap.clear();
+
+    // 异步尝试从 SQLite 加载（若 DB 有数据则覆盖 localStorage 数据）
+    loadEditorFromDatabase();
   }
 
   /** 重置为全新项目的默认数据 */
@@ -361,12 +560,14 @@ export const useEditorStore = defineStore("editor", () => {
   });
 
   const chaptersByVolume = computed(() => {
-    return volumes.value.map((vol) => ({
-      ...vol,
-      chapters: chapters.value
-        .filter((c) => c.volumeId === vol.id)
-        .sort((a, b) => a.number - b.number),
-    }));
+    return [...volumes.value]
+      .sort((a, b) => a.number - b.number)
+      .map((vol) => ({
+        ...vol,
+        chapters: chapters.value
+          .filter((c) => c.volumeId === vol.id)
+          .sort((a, b) => a.number - b.number),
+      }));
   });
 
   /** 所有章节按卷顺序平铺排序 */
@@ -463,10 +664,12 @@ export const useEditorStore = defineStore("editor", () => {
 
   /**
    * 按章节编号导航到对应章节。
-   * 如果找到匹配的章节，自动切换到该章节。
+   * 如果提供了 volumeId，仅在该卷内查找；否则按全局查找。
    */
-  function navigateToChapter(chapterNumber: number) {
-    const chapter = chapters.value.find((c) => c.number === chapterNumber);
+  function navigateToChapter(chapterNumber: number, volumeId?: string) {
+    const chapter = volumeId
+      ? chapters.value.find((c) => c.number === chapterNumber && c.volumeId === volumeId)
+      : chapters.value.find((c) => c.number === chapterNumber);
     if (chapter) {
       setCurrentChapter(chapter.id);
     }
@@ -475,17 +678,24 @@ export const useEditorStore = defineStore("editor", () => {
   function createVolume(overrides?: Partial<Volume>): Volume {
     const newVol = buildVolume(overrides);
     volumes.value.push(newVol);
+    // 重新编号所有卷，确保序号连续
+    volumes.value.forEach((v, i) => { v.number = i + 1; });
     expandedVolumes.value.add(newVol.id);
+    persistChapters();
     return newVol;
   }
 
   function createChapter(volumeId?: string, overrides?: Partial<Chapter>): Chapter {
     syncCurrentChapterContent();
     const targetVolId = volumeId ?? volumes.value[volumes.value.length - 1]?.id ?? "vol-001";
-    const volChapters = chapters.value.filter((c) => c.volumeId === targetVolId);
+    // 只统计已存在卷内的章节（排除孤立章节数据），实现全局连续编号
+    const validVolIds = new Set(volumes.value.map((v) => v.id));
+    const globalMaxNum = chapters.value
+      .filter((c) => validVolIds.has(c.volumeId))
+      .reduce((max, c) => Math.max(max, c.number), 0);
     const newChapter = buildChapter({
       volumeId: targetVolId,
-      number: volChapters.length + 1,
+      number: globalMaxNum + 1,
       ...overrides,
     });
     chapters.value.push(newChapter);
@@ -516,60 +726,87 @@ export const useEditorStore = defineStore("editor", () => {
         title: newTitle,
         updatedAt: new Date().toISOString(),
       };
+      persistChapters();
     }
   }
 
   function deleteChapter(id: string) {
     const idx = chapters.value.findIndex((c) => c.id === id);
-    if (idx >= 0) {
-      const wasCurrent = chapters.value[idx].id === currentChapterId.value;
-      const volId = chapters.value[idx].volumeId;
-      chapters.value.splice(idx, 1);
-      // renumber chapters in the same volume
-      const volChapters = chapters.value.filter((c) => c.volumeId === volId);
-      volChapters.forEach((c, i) => {
-        const cidx = chapters.value.findIndex((ch) => ch.id === c.id);
-        if (cidx >= 0) chapters.value[cidx].number = i + 1;
-      });
-      if (wasCurrent && chapters.value.length > 0) {
-        currentChapterId.value = chapters.value[0].id;
-        editorContent.value = currentChapter.value?.content ?? "";
-      } else if (chapters.value.length === 0) {
-        const fallback = buildChapter();
-        chapters.value.push(fallback);
-        currentChapterId.value = fallback.id;
-        editorContent.value = "";
-      }
-      persistChapters();
-    }
-  }
+    if (idx < 0) return;
 
-  function deleteVolume(id: string) {
-    const volChapters = chapters.value.filter((c) => c.volumeId === id);
-    if (volChapters.length > 0) {
-      // move chapters to first remaining volume
-      const targetVol = volumes.value.find((v) => v.id !== id);
-      if (targetVol) {
-        volChapters.forEach((c) => {
-          const idx = chapters.value.findIndex((ch) => ch.id === c.id);
-          if (idx >= 0) chapters.value[idx].volumeId = targetVol.id;
-        });
+    const wasCurrent = chapters.value[idx].id === currentChapterId.value;
+    chapters.value.splice(idx, 1);
+
+    if (chapters.value.length === 0) {
+      // 所有章节都被删了 → 创建一个空白章节，序号固定为 1
+      const volId = volumes.value[0]?.id ?? "vol-001";
+      const fallback = buildChapter({ volumeId: volId, number: 1 });
+      chapters.value.push(fallback);
+      currentChapterId.value = fallback.id;
+      editorContent.value = "";
+    } else {
+      // 全局重新编号并更新时间戳
+      const now = new Date().toISOString();
+      chapters.value.forEach((c, i) => {
+        c.number = i + 1;
+        c.updatedAt = now;
+      });
+      if (wasCurrent) {
+        currentChapterId.value = chapters.value[0].id;
+        editorContent.value = chapters.value[0].content ?? "";
       }
-    }
-    const idx = volumes.value.findIndex((v) => v.id === id);
-    if (idx >= 0) {
-      volumes.value.splice(idx, 1);
-      // renumber volumes
-      volumes.value.forEach((v, i) => (v.number = i + 1));
-    }
-    if (volumes.value.length === 0) {
-      const fallback = buildVolume();
-      volumes.value.push(fallback);
     }
     persistChapters();
   }
 
+  function deleteVolume(id: string) {
+    const idx = volumes.value.findIndex((v) => v.id === id);
+    if (idx < 0) return;
+
+    // 删除该卷下的所有章节
+    chapters.value = chapters.value.filter((c) => c.volumeId !== id);
+
+    // 删除卷
+    volumes.value.splice(idx, 1);
+    // 重新编号卷（连续编号）
+    volumes.value.forEach((v, i) => { v.number = i + 1; });
+
+    // 如果所有卷都被删了，创建一个空卷
+    if (volumes.value.length === 0) {
+      const fallbackV = buildVolume();
+      fallbackV.number = 1;
+      volumes.value.push(fallbackV);
+    }
+
+    // 重新编号并更新剩余章节时间戳
+    const now = new Date().toISOString();
+    chapters.value.forEach((c, i) => {
+      c.number = i + 1;
+      c.updatedAt = now;
+    });
+
+    // 处理当前章节被删的情况
+    if (!chapters.value.find((c) => c.id === currentChapterId.value)) {
+      if (chapters.value.length > 0) {
+        currentChapterId.value = chapters.value[0].id;
+        editorContent.value = chapters.value[0].content ?? "";
+      } else {
+        // 没有章节了，创建一个空白章节
+        const fallbackCh = buildChapter({
+          volumeId: volumes.value[0]?.id ?? "vol-001",
+          number: 1,
+        });
+        chapters.value.push(fallbackCh);
+        currentChapterId.value = fallbackCh.id;
+        editorContent.value = "";
+      }
+    }
+
+    persistChapters();
+  }
+
   function reorderChapters(newOrder: Chapter[]) {
+    // 全局连续编号
     chapters.value = newOrder.map((c, i) => ({ ...c, number: i + 1 }));
     persistChapters();
   }
@@ -606,9 +843,6 @@ export const useEditorStore = defineStore("editor", () => {
     // 成功保存后清除崩溃恢复快照
     clearRecoverySnapshot();
 
-    // 同步保存到本地文件系统（静默失败，不阻塞 UI）
-    saveChapterToFS().catch(() => {});
-
     setTimeout(() => {
       isSaving.value = false;
       lastSaved.value = new Date().toISOString();
@@ -639,6 +873,11 @@ export const useEditorStore = defineStore("editor", () => {
     } catch {
       return false;
     }
+  }
+
+  /** 立即将全部编辑器数据同步到文件系统（用于切换存储路径后的首次迁移） */
+  async function flushToFS(): Promise<void> {
+    await persistChaptersToFS();
   }
 
   /** 保存恢复快照（由外层防抖后调用） */
@@ -687,6 +926,7 @@ export const useEditorStore = defineStore("editor", () => {
     updateContent,
     saveChapter,
     saveChapterToFS,
+    flushToFS,
     saveRecoveryCheckpoint,
     setDailyGoal,
     resetDailyTracking,

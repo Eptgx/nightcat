@@ -103,8 +103,15 @@ function computeUrgency(item: ForeshadowingItem, currentChapter: number): Recove
     score += Math.min(4, (chaptersSinceCreation - 5) * 0.4);
   }
 
-  // Factor 2: 截止日期
-  if (item.recoveryPlan?.plannedVolume) {
+  // Factor 2: 截止日期（plannedChapter 优先于 plannedVolume）
+  if (item.recoveryPlan?.plannedChapter) {
+    deadlineChapter = item.recoveryPlan.plannedChapter;
+    const remaining = deadlineChapter - currentChapter;
+    if (remaining <= 0) score += 5;
+    else if (remaining <= 3) score += 4;
+    else if (remaining <= 8) score += 2.5;
+    else score += 1;
+  } else if (item.recoveryPlan?.plannedVolume) {
     const chaptersPerVolume = 20;
     deadlineChapter = item.recoveryPlan.plannedVolume * chaptersPerVolume;
     const remaining = deadlineChapter - currentChapter;
@@ -207,12 +214,51 @@ function statusColor(status: ForeshadowingStatus): string {
 // ─── 详情弹窗 ──────────────────────────────────────
 
 const selectedItem = ref<ForeshadowingItem | null>(null);
+const editingRecoveryPlan = ref(false);
+
+// 编辑用副本
+const editPlan = ref({
+  plannedVolume: 0,
+  plannedChapter: 0,
+  plannedMethod: "",
+  prerequisites: "",
+});
+
+function startEditPlan(item: ForeshadowingItem) {
+  editPlan.value = {
+    plannedVolume: item.recoveryPlan?.plannedVolume ?? 0,
+    plannedChapter: item.recoveryPlan?.plannedChapter ?? 0,
+    plannedMethod: item.recoveryPlan?.plannedMethod ?? "",
+    prerequisites: item.recoveryPlan?.prerequisites?.join("、") ?? "",
+  };
+  editingRecoveryPlan.value = true;
+}
+
+function saveRecoveryPlan() {
+  if (!selectedItem.value) return;
+  const plan = {
+    plannedVolume: editPlan.value.plannedVolume,
+    plannedChapter: editPlan.value.plannedChapter > 0 ? editPlan.value.plannedChapter : undefined,
+    plannedMethod: editPlan.value.plannedMethod,
+    prerequisites: editPlan.value.prerequisites
+      ? editPlan.value.prerequisites.split(/[、，,]/).map((s: string) => s.trim()).filter(Boolean)
+      : [],
+  };
+  memory.updateForeshadowingPlan(selectedItem.value.id, plan);
+  editingRecoveryPlan.value = false;
+}
+
+function cancelEditPlan() {
+  editingRecoveryPlan.value = false;
+}
 
 function openDetail(item: ForeshadowingItem) {
   selectedItem.value = item;
+  editingRecoveryPlan.value = false;
 }
 function closeDetail() {
   selectedItem.value = null;
+  editingRecoveryPlan.value = false;
 }
 
 function changeStatus(item: ForeshadowingItem, newStatus: ForeshadowingStatus) {
@@ -773,22 +819,82 @@ watch(() => ui.currentThemeIndex, () => {
             </div>
 
             <!-- 回收计划 -->
-            <div v-if="selectedItem.recoveryPlan" class="modal-section">
+            <div v-if="selectedItem.recoveryPlan || editingRecoveryPlan" class="modal-section">
               <div class="section-label">回收计划</div>
-              <div class="info-grid">
-                <div class="info-row">
-                  <span class="info-key">计划卷号：</span>
-                  <span>第{{ selectedItem.recoveryPlan.plannedVolume }}卷</span>
+              <template v-if="editingRecoveryPlan">
+                <div class="edit-plan-grid">
+                  <div class="edit-plan-row">
+                    <label>计划回收卷号</label>
+                    <input
+                      type="number" min="0" class="edit-input"
+                      :value="editPlan.plannedVolume"
+                      @input="editPlan.plannedVolume = Number(($event.target as HTMLInputElement).value)"
+                      placeholder="如: 3"
+                    />
+                  </div>
+                  <div class="edit-plan-row">
+                    <label>计划回收章节</label>
+                    <input
+                      type="number" min="0" class="edit-input"
+                      :value="editPlan.plannedChapter"
+                      @input="editPlan.plannedChapter = Number(($event.target as HTMLInputElement).value)"
+                      placeholder="如: 45（优先于卷号）"
+                    />
+                  </div>
+                  <div class="edit-plan-row">
+                    <label>回收方式</label>
+                    <input
+                      type="text" class="edit-input"
+                      :value="editPlan.plannedMethod"
+                      @input="editPlan.plannedMethod = ($event.target as HTMLInputElement).value"
+                      placeholder="如：主角发现遗迹时揭示"
+                    />
+                  </div>
+                  <div class="edit-plan-row">
+                    <label>前置条件</label>
+                    <input
+                      type="text" class="edit-input"
+                      :value="editPlan.prerequisites"
+                      @input="editPlan.prerequisites = ($event.target as HTMLInputElement).value"
+                      placeholder="逗号分隔，如：主角学会灵力感知"
+                    />
+                  </div>
                 </div>
-                <div class="info-row">
-                  <span class="info-key">回收方式：</span>
-                  <span>{{ selectedItem.recoveryPlan.plannedMethod }}</span>
+                <div class="plan-edit-actions">
+                  <button
+                    class="schedule-btn"
+                    :style="{ background: ui.currentTheme.colors.success + '33', color: ui.currentTheme.colors.success }"
+                    @click="saveRecoveryPlan"
+                  >💾 保存</button>
+                  <button
+                    class="schedule-btn"
+                    :style="{ background: ui.currentTheme.colors.textMuted + '33', color: ui.currentTheme.colors.textMuted }"
+                    @click="cancelEditPlan"
+                  >取消</button>
                 </div>
-                <div v-if="selectedItem.recoveryPlan.prerequisites.length > 0" class="info-row">
-                  <span class="info-key">前置条件：</span>
-                  <span>{{ selectedItem.recoveryPlan.prerequisites.join('、') }}</span>
+              </template>
+              <template v-else>
+                <div class="info-grid">
+                  <div class="info-row">
+                    <span class="info-key">计划卷号：</span>
+                    <span>第{{ selectedItem.recoveryPlan!.plannedVolume }}卷</span>
+                    <span v-if="selectedItem.recoveryPlan!.plannedChapter">（章节：第{{ selectedItem.recoveryPlan!.plannedChapter }}章）</span>
+                  </div>
+                  <div class="info-row">
+                    <span class="info-key">回收方式：</span>
+                    <span>{{ selectedItem.recoveryPlan!.plannedMethod || '未指定' }}</span>
+                  </div>
+                  <div v-if="selectedItem.recoveryPlan!.prerequisites.length > 0" class="info-row">
+                    <span class="info-key">前置条件：</span>
+                    <span>{{ selectedItem.recoveryPlan!.prerequisites.join('、') }}</span>
+                  </div>
                 </div>
-              </div>
+                <button
+                  class="plan-edit-btn"
+                  :style="{ color: ui.currentTheme.colors.secondary }"
+                  @click="startEditPlan(selectedItem!)"
+                >✏️ 编辑回收计划</button>
+              </template>
             </div>
 
             <!-- 关联网络 -->
@@ -1349,5 +1455,65 @@ watch(() => ui.currentThemeIndex, () => {
 
 .modal-leave-to .modal-card {
   transform: scale(0.95) translateY(8px);
+}
+
+/* ── 编辑回收计划 ── */
+
+.edit-plan-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.edit-plan-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.edit-plan-row label {
+  font-size: 12px;
+  min-width: 80px;
+  opacity: 0.6;
+  flex-shrink: 0;
+}
+
+.edit-input {
+  flex: 1;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.06);
+  color: inherit;
+  font-size: 12px;
+  font-family: inherit;
+  outline: none;
+  transition: border-color 0.2s;
+}
+
+.edit-input:focus {
+  border-color: rgba(255, 255, 255, 0.3);
+}
+
+.plan-edit-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.plan-edit-btn {
+  padding: 4px 10px;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 11px;
+  font-family: inherit;
+  background: transparent;
+  transition: all 0.2s;
+  margin-top: 4px;
+}
+
+.plan-edit-btn:hover {
+  opacity: 0.8;
 }
 </style>

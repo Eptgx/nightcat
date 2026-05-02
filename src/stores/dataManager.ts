@@ -90,6 +90,15 @@ export const useDataManager = defineStore("dataManager", () => {
     }
     // 更新显示
     currentDataPath.value = path || "浏览器本地存储";
+    // 同步持久化到文件系统（确保重装后路径不丢失）
+    syncPathToPersistentStore(path);
+  }
+
+  /** 将路径配置持久化到文件系统 settings 文件 */
+  function syncPathToPersistentStore(path: string) {
+    import("./project").then(({ useProjectStore }) => {
+      useProjectStore().persistSettings(path);
+    }).catch(() => {});
   }
 
   /** 打开文件夹选择对话框，让用户自定义项目数据存储位置 */
@@ -108,7 +117,15 @@ export const useDataManager = defineStore("dataManager", () => {
         try {
           const { useProjectStore } = await import("./project");
           const projectStore = useProjectStore();
+          const wasFsReady = projectStore.fsReady;
           await projectStore.initFileSystem(dir);
+          // 若是新路径（首次设置），将现有编辑器数据迁移到文件系统
+          if (!wasFsReady && projectStore.fsReady) {
+            const { useEditorStore } = await import("./editor");
+            const editorStore = useEditorStore();
+            // 触发一次写入，将当前 localStorage 中的编辑器数据同步到新路径
+            editorStore.flushToFS();
+          }
         } catch { /* store 可能尚未初始化，静默忽略 */ }
       }
     } catch {

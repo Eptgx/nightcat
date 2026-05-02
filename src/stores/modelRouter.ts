@@ -3,6 +3,7 @@ import { ref, computed, watch } from "vue";
 import { useAIStore } from "./ai";
 import type { TaskType, TaskModelBinding, ModelUsage } from "../types/model";
 import { TASK_DEFINITIONS } from "../types/model";
+import { syncToDB } from "../api/storage/database-service";
 
 const STORAGE_KEY = "nightcat-model-router";
 const USAGE_KEY = "nightcat-model-usage";
@@ -58,7 +59,7 @@ export const useModelRouter = defineStore("modelRouter", () => {
   }
 
   function saveBindings() {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(bindings.value));
+    syncToDB(STORAGE_KEY, bindings.value);
   }
 
   // Auto-save bindings on change
@@ -77,7 +78,7 @@ export const useModelRouter = defineStore("modelRouter", () => {
   }
 
   function saveUsage() {
-    localStorage.setItem(USAGE_KEY, JSON.stringify(usageLog.value));
+    syncToDB(USAGE_KEY, usageLog.value);
   }
 
   watch(usageLog, saveUsage, { deep: true });

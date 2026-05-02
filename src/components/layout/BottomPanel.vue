@@ -7,6 +7,7 @@ import CharacterNetwork from "../panels/CharacterNetwork.vue";
 import ForeshadowingBoard from "../panels/ForeshadowingBoard.vue";
 import ValidationPanel from "../panels/ValidationPanel.vue";
 import WorldWiki from "../panels/WorldWiki.vue";
+import CompressionPanel from "../panels/CompressionPanel.vue";
 
 const ui = useUIStore();
 
@@ -17,6 +18,7 @@ const panels = [
   { id: "foreshadowing", label: "伏笔板", icon: "🌱", component: ForeshadowingBoard },
   { id: "validation", label: "五维校验", icon: "🛡️", component: ValidationPanel },
   { id: "world", label: "世界志", icon: "📜", component: WorldWiki },
+  { id: "compression", label: "记忆压缩", icon: "🧠", component: CompressionPanel },
 ];
 
 const currentPanelComponent = computed(

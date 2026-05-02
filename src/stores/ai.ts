@@ -2,6 +2,7 @@ import { defineStore } from "pinia";
 import { ref, computed, watch } from "vue";
 import type { ModelProvider, AIModel } from "../types/model";
 import { PROVIDER_TEMPLATES } from "../types/model";
+import { syncToDB } from "../api/storage/database-service";
 
 const STORAGE_KEY = "nightcat-ai-providers";
 
@@ -30,11 +31,11 @@ function initDefaultProviders(): ModelProvider[] {
 export const useAIStore = defineStore("ai", () => {
   const providers = ref<ModelProvider[]>(loadProviders());
 
-  // Auto-save to localStorage on change
+  // Auto-save to localStorage + SQLite on change
   watch(
     providers,
     (val) => {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(val));
+      syncToDB(STORAGE_KEY, val);
     },
     { deep: true }
   );

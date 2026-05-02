@@ -96,7 +96,7 @@ async function handleImport() {
       </div>
       <p class="path-hint">
         当前：{{ dm.currentDataPath }}<br>
-        修改后需重启应用使文件系统操作生效
+        修改后立即生效，数据将保存到新位置
       </p>
     </div>
 

@@ -149,7 +149,7 @@ function navigateToIssue(issue: ValidationIssue) {
     const editorStore = useEditorStore();
     const found = editorStore.chapters.find((c) => c.number === chapterNum);
     if (found) {
-      editorStore.navigateToChapter(chapterNum);
+      editorStore.setCurrentChapter(found.id);
       // 退出全屏或收起底部面板，以便看到编辑器
       if (ui.isFullscreen) {
         ui.exitFullscreen();

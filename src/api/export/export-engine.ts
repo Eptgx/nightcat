@@ -1,11 +1,8 @@
 /**
  * 导入导出引擎 (7.3)
  *
- * 提供完整手稿导出、角色设定书导出、伏笔追踪表导出、外部 Markdown 导入功能。
+ * 提供完整手稿导出、外部 Markdown 导入功能。
  */
-
-import type { ForeshadowingDB } from "../../types/foreshadowing";
-import type { CharacterProfile } from "../../types/character";
 
 // ─── HTML → 纯文本 + 简易 Markdown 转换 ────────────────
 
@@ -64,7 +61,7 @@ function htmlToMarkdown(html: string): string {
 
 /** 是否运行在 Tauri 桌面环境 */
 function isTauri(): boolean {
-  return typeof window !== "undefined" && "__TAURI__" in window;
+  return typeof window !== "undefined" && ("__TAURI_INTERNALS__" in window || "__TAURI__" in window);
 }
 
 /**
@@ -179,189 +176,7 @@ export async function downloadFullManuscript(opts: ExportManuscriptOptions) {
   downloadFile(content, `${safe}-完整手稿.md`, "text/markdown;charset=utf-8");
 }
 
-// ─── 2. 导出角色设定书 ───────────────────────────────
-
-export function buildCharacterBible(characters: CharacterProfile[]): string {
-  if (characters.length === 0) {
-    return "# 角色设定书\n\n*暂无角色数据*\n";
-  }
-
-  const lines: string[] = [];
-  lines.push(`# 角色设定书\n`);
-  lines.push(`**共 ${characters.length} 位角色**\n`);
-
-  for (const char of characters) {
-    lines.push("---");
-    lines.push("");
-    lines.push(`## ${char.name}`);
-    lines.push("");
-    lines.push(`- **ID**：\`${char.id}\``);
-
-    // 宪法
-    if (char.constitution) {
-      lines.push("");
-      lines.push("### 📜 角色宪法");
-      if (char.constitution.corePrinciples.length > 0) {
-        lines.push(
-          `- **核心原则**：${char.constitution.corePrinciples.join("、")}`
-        );
-      }
-      if (char.constitution.fears.length > 0) {
-        lines.push(`- **恐惧**：${char.constitution.fears.join("、")}`);
-      }
-      if (char.constitution.drives.length > 0) {
-        lines.push(`- **驱动**：${char.constitution.drives.join("、")}`);
-      }
-      if (char.constitution.moralConstraints.length > 0) {
-        lines.push(
-          `- **道德约束**：${char.constitution.moralConstraints.join("、")}`
-        );
-      }
-      if (char.constitution.voicePattern) {
-        lines.push(`- **说话风格**：${char.constitution.voicePattern}`);
-      }
-    }
-
-    // 当前状态
-    if (char.currentState) {
-      lines.push("");
-      lines.push("### 📊 当前状态");
-      lines.push(`- **体能**：${char.currentState.physical || "-"}`);
-      lines.push(`- **心理**：${char.currentState.mental || "-"}`);
-      lines.push(`- **社交**：${char.currentState.social || "-"}`);
-      lines.push(`- **知识**：${char.currentState.knowledge || "-"}`);
-      if (char.currentState.possessions?.length > 0) {
-        lines.push(`- **持有物**：${char.currentState.possessions.join("、")}`);
-      }
-      if (char.currentState.location) {
-        lines.push(`- **位置**：${char.currentState.location}`);
-      }
-    }
-
-    // 状态变更历史
-    if (char.stateHistory.length > 0) {
-      lines.push("");
-      lines.push(`### 📈 状态变更历史（${char.stateHistory.length} 次）`);
-      lines.push("");
-      lines.push(
-        "| 章节 | 触发事件 | 体能 | 心理 | 社交 | 知识 |"
-      );
-      lines.push(
-        "|------|---------|------|------|------|------|"
-      );
-      for (const snap of char.stateHistory) {
-        lines.push(
-          [
-            snap.chapter || "-",
-            snap.triggerEvent || "-",
-            snap.state?.physical || "-",
-            snap.state?.mental || "-",
-            snap.state?.social || "-",
-            snap.state?.knowledge || "-",
-          ].join(" | ")
-        );
-      }
-    }
-
-    // 关系
-    if (char.relationships.length > 0) {
-      lines.push("");
-      lines.push(`### 🔗 关系（${char.relationships.length} 条）`);
-      lines.push("");
-      lines.push("| 角色 | 关系 |");
-      lines.push("|------|------|");
-      for (const rel of char.relationships) {
-        lines.push(`| ${rel.targetName} | ${rel.relation} |`);
-      }
-    }
-
-    lines.push("");
-  }
-
-  return lines.join("\n");
-}
-
-export async function downloadCharacterBible(characters: CharacterProfile[]) {
-  const content = buildCharacterBible(characters);
-  await downloadFile(content, "character-bible.md", "text/markdown;charset=utf-8");
-}
-
-// ─── 3. 导出伏笔追踪表 ───────────────────────────────
-
-function csvEscape(value: string): string {
-  if (
-    value.includes(",") ||
-    value.includes('"') ||
-    value.includes("\n") ||
-    value.includes("\r")
-  ) {
-    return `"${value.replace(/"/g, '""')}"`;
-  }
-  return value;
-}
-
-const STATUS_LABELS: Record<string, string> = {
-  active: "活跃中",
-  strengthened: "已强化",
-  ready: "待回收",
-  recovered: "已回收",
-  abandoned: "已废弃",
-};
-
-export function buildForeshadowingTracker(foreshadowingDB: ForeshadowingDB): string {
-  const headers = [
-    "ID",
-    "状态",
-    "意图",
-    "原文片段",
-    "创建章节",
-    "创建时间坐标",
-    "最后提及章节",
-    "关联伏笔",
-    "关联角色",
-    "关联因果节点",
-    "回收目标卷",
-    "回收方式",
-    "前置条件",
-  ];
-
-  const rows = foreshadowingDB.foreshadowings.map((f) =>
-    [
-      f.id,
-      STATUS_LABELS[f.status] || f.status,
-      f.creation.intent,
-      f.creation.originalText,
-      String(f.creation.chapter),
-      f.creation.date
-        ? `${f.creation.date.era} ${f.creation.date.year}年${f.creation.date.month}${f.creation.date.day}日`
-        : "",
-      String(f.lastMentionedChapter),
-      f.network.relatedForeshadowings.join("; "),
-      f.network.relatedCharacters.join("; "),
-      f.network.relatedCausalityNodes.join("; "),
-      f.recoveryPlan?.plannedVolume
-        ? `第${f.recoveryPlan.plannedVolume}卷`
-        : "",
-      f.recoveryPlan?.plannedMethod || "",
-      (f.recoveryPlan?.prerequisites || []).join("; "),
-    ].map(csvEscape)
-  );
-
-  return [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
-}
-
-export async function downloadForeshadowingTracker(
-  foreshadowingDB: ForeshadowingDB
-) {
-  const content = buildForeshadowingTracker(foreshadowingDB);
-  await downloadFile(
-    content,
-    "foreshadowing-tracker.csv",
-    "text/csv;charset=utf-8"
-  );
-}
-
-// ─── 4. 导入外部 Markdown 文件 ──────────────────────
+// ─── 3. 导入外部 Markdown 文件 ──────────────────────
 
 export interface ImportedChapter {
   title: string;

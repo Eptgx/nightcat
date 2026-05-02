@@ -30,6 +30,7 @@ export interface ForeshadowingItem {
   status: ForeshadowingStatus;
   recoveryPlan?: {
     plannedVolume: number;
+    plannedChapter?: number;
     plannedMethod: string;
     prerequisites: string[];
   };
