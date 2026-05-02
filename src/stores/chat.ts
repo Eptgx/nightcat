@@ -1,0 +1,874 @@
+import { defineStore } from "pinia";
+import { ref, computed } from "vue";
+import { sendChatStream, type ChatMessage } from "../api/ai/client";
+import { useAIStore } from "./ai";
+import { useModelRouter } from "./modelRouter";
+import { useEditorStore } from "./editor";
+import { useMemoryStore } from "./memory";
+
+export interface ChatEntry {
+  id: string;
+  role: "user" | "assistant" | "system";
+  content: string;
+  timestamp: number;
+}
+
+export interface ChatSession {
+  id: string;
+  name: string;
+  messages: ChatEntry[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+// ─── 工具调用进度类型 ──────────────────────────────
+export type ToolId =
+  | "query_timeline"
+  | "query_causality"
+  | "query_foreshadowing"
+  | "query_characters"
+  | "query_world"
+  | "query_memory"
+  | "query_chapter";
+
+export interface ToolStep {
+  id: string;
+  label: string;
+  status: "pending" | "running" | "success" | "error";
+  detail?: string;
+}
+
+const SESSIONS_KEY = "nightcat-chat-sessions";
+const CURRENT_SESSION_KEY = "nightcat-chat-current-session";
+
+let msgId = 0;
+function nextId(): string {
+  return `msg-${++msgId}-${Date.now().toString(36)}`;
+}
+
+function loadSessions(): ChatSession[] {
+  try {
+    const raw = localStorage.getItem(SESSIONS_KEY);
+    if (raw) return JSON.parse(raw) as ChatSession[];
+  } catch { /* ignore */ }
+  return [];
+}
+
+function saveSessions(sessions: ChatSession[]) {
+  localStorage.setItem(SESSIONS_KEY, JSON.stringify(sessions));
+}
+
+function generateSessionId(): string {
+  return `session-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function createDefaultMessages(): ChatEntry[] {
+  return [{
+    id: nextId(),
+    role: "assistant",
+    content: "你好，我是夜猫 AI 助手。有什么可以帮你的吗？",
+    timestamp: Date.now(),
+  }];
+}
+
+export const useChatStore = defineStore("chat", () => {
+  // ─── 多会话管理 ──────────────────────────────────
+  const sessions = ref<ChatSession[]>(loadSessions());
+  const currentSessionId = ref(localStorage.getItem(CURRENT_SESSION_KEY) || "");
+
+  // 当前会话的消息（与 sessions 中的当前会话同步）
+  const messages = ref<ChatEntry[]>([]);
+
+  /** 从 sessions 中加载当前会话的消息到 messages */
+  function loadCurrentMessages() {
+    const s = sessions.value.find((s) => s.id === currentSessionId.value);
+    if (s) {
+      messages.value = s.messages;
+    }
+  }
+
+  /** 将 messages 同步回 sessions 并持久化 */
+  function syncAndPersist() {
+    const s = sessions.value.find((s) => s.id === currentSessionId.value);
+    if (s) {
+      s.messages = [...messages.value];
+      s.updatedAt = Date.now();
+    }
+    saveSessions(sessions.value);
+    localStorage.setItem(CURRENT_SESSION_KEY, currentSessionId.value);
+  }
+
+  // 初始化：确保至少有一个会话
+  function ensureSession() {
+    if (!sessions.value.find((s) => s.id === currentSessionId.value)) {
+      const first: ChatSession = {
+        id: generateSessionId(),
+        name: "新对话",
+        messages: createDefaultMessages(),
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      sessions.value.unshift(first);
+      currentSessionId.value = first.id;
+      saveSessions(sessions.value);
+    }
+    loadCurrentMessages();
+  }
+  ensureSession();
+
+  /** 获取当前会话信息 */
+  const currentSession = computed(() =>
+    sessions.value.find((s) => s.id === currentSessionId.value)
+  );
+
+  /** 创建新对话：将当前对话保存为快照，新建空白会话 */
+  function createSession() {
+    syncAndPersist(); // 保存当前会话
+
+    // 尝试为当前会话命名（取第一条用户消息）
+    const cur = sessions.value.find((s) => s.id === currentSessionId.value);
+    if (cur) {
+      const firstUser = cur.messages.find((m) => m.role === "user");
+      if (firstUser) {
+        cur.name = firstUser.content.slice(0, 30) + (firstUser.content.length > 30 ? "…" : "");
+        cur.updatedAt = Date.now();
+      }
+    }
+
+    const newSession: ChatSession = {
+      id: generateSessionId(),
+      name: "新对话",
+      messages: createDefaultMessages(),
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    sessions.value.unshift(newSession);
+    currentSessionId.value = newSession.id;
+    messages.value = [...createDefaultMessages()];
+    error.value = null;
+    saveSessions(sessions.value);
+    localStorage.setItem(CURRENT_SESSION_KEY, currentSessionId.value);
+  }
+
+  /** 切换到指定会话（同步当前消息后再加载目标消息） */
+  function switchSession(id: string) {
+    const target = sessions.value.find((s) => s.id === id);
+    if (!target) return;
+    syncAndPersist(); // 保存当前会话
+    currentSessionId.value = id;
+    messages.value = [...target.messages];
+    error.value = null;
+    localStorage.setItem(CURRENT_SESSION_KEY, id);
+  }
+
+  /** 删除单个会话 */
+  function deleteSession(id: string) {
+    const idx = sessions.value.findIndex((s) => s.id === id);
+    if (idx < 0) return;
+    sessions.value.splice(idx, 1);
+
+    if (currentSessionId.value === id) {
+      if (sessions.value.length > 0) {
+        currentSessionId.value = sessions.value[0].id;
+        messages.value = [...sessions.value[0].messages];
+      } else {
+        const fresh: ChatSession = {
+          id: generateSessionId(),
+          name: "新对话",
+          messages: createDefaultMessages(),
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        };
+        sessions.value.unshift(fresh);
+        currentSessionId.value = fresh.id;
+        messages.value = [...createDefaultMessages()];
+      }
+    }
+    saveSessions(sessions.value);
+    localStorage.setItem(CURRENT_SESSION_KEY, currentSessionId.value);
+  }
+
+  /** 批量删除会话 */
+  function deleteSessions(ids: string[]) {
+    sessions.value = sessions.value.filter((s) => !ids.includes(s.id));
+    if (!sessions.value.find((s) => s.id === currentSessionId.value)) {
+      if (sessions.value.length > 0) {
+        currentSessionId.value = sessions.value[0].id;
+        messages.value = [...sessions.value[0].messages];
+      } else {
+        const fresh: ChatSession = {
+          id: generateSessionId(),
+          name: "新对话",
+          messages: createDefaultMessages(),
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        };
+        sessions.value.unshift(fresh);
+        currentSessionId.value = fresh.id;
+        messages.value = [...createDefaultMessages()];
+      }
+    }
+    saveSessions(sessions.value);
+    localStorage.setItem(CURRENT_SESSION_KEY, currentSessionId.value);
+  }
+
+  const isStreaming = ref(false);
+  const streamingContent = ref("");
+  const error = ref<string | null>(null);
+  let abortController: (() => void) | null = null;
+
+  // Model selection
+  const selectedProviderId = ref("");
+  const selectedModelId = ref("");
+
+  // Session settings (overrides provider defaults)
+  const sessionTemperature = ref(0.7);
+  const sessionMaxTokens = ref(4096);
+  const sessionSystemPrompt = ref("");
+
+  // 上下文管理开关
+  const ctxWritingContent = ref(true);
+  const ctxMemoryBank = ref(true);
+  const ctxTimeline = ref(false);
+  const ctxCausality = ref(false);
+  const ctxForeshadowing = ref(false);
+  const ctxWorldSetting = ref(false);
+  const ctxCharacterCards = ref(false);
+
+  // ─── 工具调用进度 ──────────────────────────────
+  const toolSteps = ref<ToolStep[]>([]);
+  const showToolProgress = ref(false);
+
+  function clearToolProgress() {
+    toolSteps.value = [];
+    showToolProgress.value = false;
+  }
+
+  const aiStore = useAIStore();
+
+  const availableModels = computed(() => {
+    const models: { providerId: string; providerName: string; modelId: string; modelName: string }[] = [];
+    for (const p of aiStore.providers) {
+      if (!p.enabled || !p.apiKey) continue;
+      for (const m of p.models) {
+        if (!m.enabled) continue;
+        models.push({
+          providerId: p.id,
+          providerName: p.name,
+          modelId: m.id,
+          modelName: m.name || m.id,
+        });
+      }
+    }
+    return models;
+  });
+
+  const currentModelLabel = computed(() => {
+    if (!selectedProviderId.value || !selectedModelId.value) return "未选择模型";
+    const p = aiStore.getProvider(selectedProviderId.value);
+    if (!p) return "未选择模型";
+    return `${p.icon} ${p.name} · ${selectedModelId.value.split("/").pop()}`;
+  });
+
+  function selectFirstAvailable() {
+    if (availableModels.value.length > 0) {
+      const first = availableModels.value[0];
+      selectedProviderId.value = first.providerId;
+      selectedModelId.value = first.modelId;
+    }
+  }
+
+  function selectModel(providerId: string, modelId: string) {
+    selectedProviderId.value = providerId;
+    selectedModelId.value = modelId;
+  }
+
+  /**
+   * 根据上下文开关状态，组装上下文文本
+   */
+  function assembleChatContextString(): string {
+    const parts: string[] = [];
+
+    // 1. 正文写作
+    if (ctxWritingContent.value) {
+      const editorStore = useEditorStore();
+      const ch = editorStore.currentChapter;
+      if (ch?.content?.trim()) {
+        const content = ch.content.length > 3000
+          ? ch.content.slice(0, 3000) + '……'
+          : ch.content;
+        parts.push(
+          `===== 正文写作 =====\n【第${ch.number}章 ${ch.title || '无标题'}】\n${content}`
+        );
+      }
+    }
+
+    // 2. 记忆库（汇总：时间轴 + 因果 + 伏笔）
+    if (ctxMemoryBank.value) {
+      const memoryStore = useMemoryStore();
+      const segments: string[] = [];
+
+      const events = memoryStore.timeline.events;
+      const recentEvents = events.slice(-5);
+      if (recentEvents.length > 0) {
+        segments.push('【时间轴事件】');
+        recentEvents.forEach(e => {
+          segments.push(`- 第${e.chapter}章: ${e.description}`);
+        });
+      }
+
+      const foreshadows = memoryStore.activeForeshadowings;
+      if (foreshadows.length > 0) {
+        segments.push('【活跃伏笔】');
+        foreshadows.slice(0, 5).forEach(f => {
+          segments.push(`- ${f.creation.intent || '未设定意图'} (状态: ${f.status})`);
+        });
+      }
+
+      const pendingNodes = memoryStore.causalityGraph.nodes.filter(n => n.status === 'pending');
+      if (pendingNodes.length > 0) {
+        segments.push('【待解决因果】');
+        pendingNodes.slice(0, 5).forEach(n => {
+          segments.push(`- ${n.originalSnippet ? n.originalSnippet.slice(0, 60) : n.event}`);
+        });
+      }
+
+      if (segments.length > 0) {
+        parts.push('===== 记忆库 =====\n' + segments.join('\n'));
+      }
+    }
+
+    // 3. 时间轴面板
+    if (ctxTimeline.value) {
+      const memoryStore = useMemoryStore();
+      const events = memoryStore.timeline.events;
+      const recentEvents = events.slice(-5);
+      if (recentEvents.length > 0) {
+        const segments: string[] = ['【时间轴事件】'];
+        recentEvents.forEach(e => {
+          segments.push(`- 第${e.chapter}章: ${e.description}`);
+        });
+        parts.push('===== 时间轴 =====\n' + segments.join('\n'));
+      }
+    }
+
+    // 4. 因果面板
+    if (ctxCausality.value) {
+      const memoryStore = useMemoryStore();
+      const pendingNodes = memoryStore.causalityGraph.nodes.filter(n => n.status === 'pending');
+      if (pendingNodes.length > 0) {
+        const segments: string[] = ['【待解决因果】'];
+        pendingNodes.slice(0, 5).forEach(n => {
+          segments.push(`- ${n.originalSnippet ? n.originalSnippet.slice(0, 60) : n.event}`);
+        });
+        parts.push('===== 因果图 =====\n' + segments.join('\n'));
+      }
+    }
+
+    // 5. 伏笔面板
+    if (ctxForeshadowing.value) {
+      const memoryStore = useMemoryStore();
+      const foreshadows = memoryStore.activeForeshadowings;
+      if (foreshadows.length > 0) {
+        const segments: string[] = ['【活跃伏笔】'];
+        foreshadows.slice(0, 5).forEach(f => {
+          segments.push(`- ${f.creation.intent || '未设定意图'} (状态: ${f.status})`);
+        });
+        parts.push('===== 伏笔 =====\n' + segments.join('\n'));
+      }
+    }
+
+    // 6. 世界观
+    if (ctxWorldSetting.value) {
+      const memoryStore = useMemoryStore();
+      const canon = memoryStore.worldCanon;
+      const segments: string[] = [];
+
+      if (canon.hardRules.length > 0) {
+        segments.push('【硬规则】');
+        canon.hardRules.forEach(r => segments.push(`- [${r.category}] ${r.rule}`));
+      }
+      if (canon.softRules.length > 0) {
+        segments.push('【软规则】');
+        canon.softRules.forEach(r => segments.push(`- [${r.category}] ${r.currentBelief}`));
+      }
+
+      if (segments.length > 0) {
+        parts.push('===== 世界观 =====\n' + segments.join('\n'));
+      }
+    }
+
+    // 7. 人物卡片
+    if (ctxCharacterCards.value) {
+      const memoryStore = useMemoryStore();
+      const chars = memoryStore.characters;
+      if (chars.length > 0) {
+        const segments: string[] = [];
+        chars.forEach(c => {
+          segments.push(`【${c.name}】`);
+          if (c.currentState) {
+            const st: string[] = [];
+            if (c.currentState.physical) st.push(`状态:${c.currentState.physical}`);
+            if (c.currentState.mental) st.push(`心境:${c.currentState.mental}`);
+            if (c.currentState.social) st.push(`社交:${c.currentState.social}`);
+            if (st.length > 0) segments.push(`  状态: ${st.join(', ')}`);
+          }
+          if (c.constitution) {
+            if (c.constitution.corePrinciples?.length) segments.push(`  原则: ${c.constitution.corePrinciples.join('、')}`);
+            if (c.constitution.fears?.length) segments.push(`  恐惧: ${c.constitution.fears.join('、')}`);
+            if (c.constitution.drives?.length) segments.push(`  驱动: ${c.constitution.drives.join('、')}`);
+          }
+          if (c.relationships?.length) {
+            const rels = c.relationships.slice(0, 3).map(r => `${r.targetName}(${r.relation || '有关'})`);
+            segments.push(`  关系: ${rels.join(', ')}`);
+          }
+        });
+        parts.push('===== 人物卡片 =====\n' + segments.join('\n'));
+      }
+    }
+
+    return parts.join('\n\n');
+  }
+
+  // ─── 意图分析 ──────────────────────────────────────
+
+  /** 根据用户消息判断需要调用哪些数据工具 */
+  function analyzeIntent(text: string): ToolId[] {
+    const tools = new Set<ToolId>();
+
+    // 灵感/建议类：收集全部已启用的数据源
+    if (/灵感|建议|创意|怎么[写]|给.*想法|有什么.*可以/i.test(text)) {
+      if (ctxTimeline.value) tools.add("query_timeline");
+      if (ctxCausality.value) tools.add("query_causality");
+      if (ctxForeshadowing.value) tools.add("query_foreshadowing");
+      if (ctxCharacterCards.value) tools.add("query_characters");
+      if (ctxWorldSetting.value) tools.add("query_world");
+      if (ctxMemoryBank.value) tools.add("query_memory");
+      if (ctxWritingContent.value) tools.add("query_chapter");
+      return [...tools];
+    }
+
+    // 针对性查询/分析
+    if (ctxTimeline.value && /时间轴|时间线|事件/.test(text) && /查|看|多少|几个|哪些|分析|统计|列出/.test(text))
+      tools.add("query_timeline");
+
+    if (ctxCausality.value && /因果|原因|结果|导致|因为|所以|矛盾|冲突/i.test(text))
+      tools.add("query_causality");
+
+    if (ctxForeshadowing.value && /伏笔|埋[下]|回收|伏线/.test(text))
+      tools.add("query_foreshadowing");
+
+    if (ctxCharacterCards.value && /角色|人物|性格|心境|关系|陈渡|林默|王.|变化|成长/.test(text))
+      tools.add("query_characters");
+
+    if (ctxWorldSetting.value && /世界观|规则|世界|设定|地图|历史|文化/.test(text))
+      tools.add("query_world");
+
+    if (ctxMemoryBank.value && /记忆库|记忆|连贯|一致|矛盾/.test(text))
+      tools.add("query_memory");
+
+    if (ctxWritingContent.value && /正文|章节|当前|写作|内容|字数/.test(text))
+      tools.add("query_chapter");
+
+    return [...tools];
+  }
+
+  // ─── 工具执行器 ────────────────────────────────────
+
+  const TOOL_LABELS: Record<ToolId, string> = {
+    query_timeline: "查询时间轴",
+    query_causality: "查询因果图",
+    query_foreshadowing: "查询伏笔记录",
+    query_characters: "查询角色数据",
+    query_world: "查询世界观设定",
+    query_memory: "查询记忆库",
+    query_chapter: "读取当前章节",
+  };
+
+  async function executeTool(toolId: ToolId): Promise<string> {
+    switch (toolId) {
+      case "query_timeline": {
+        const mem = useMemoryStore();
+        const events = mem.timeline.events;
+        if (events.length === 0) return "⏳ 时间轴暂无事件记录。";
+        const byChapter = new Map<number, typeof events>();
+        for (const e of events) {
+          if (!byChapter.has(e.chapter)) byChapter.set(e.chapter, []);
+          byChapter.get(e.chapter)!.push(e);
+        }
+        let result = `📅 时间轴共 ${events.length} 个事件：\n`;
+        for (const [ch, evts] of byChapter) {
+          result += `\n【第${ch}章】\n`;
+          evts.forEach((e) => { result += `  • ${e.description} (${e.type})`; if (e.location) result += ` @${e.location}`; result += "\n"; });
+        }
+        return result;
+      }
+
+      case "query_causality": {
+        const mem = useMemoryStore();
+        const nodes = mem.causalityGraph.nodes;
+        const pending = nodes.filter((n) => n.status === "pending");
+        const resolved = nodes.filter((n) => n.status === "resolved");
+        const abandoned = nodes.filter((n) => n.status === "abandoned");
+        let result = `🔗 因果图：共 ${nodes.length} 个节点`;
+        if (pending.length > 0) result += `，${pending.length} 个待解决`;
+        if (resolved.length > 0) result += `，${resolved.length} 个已解决`;
+        if (abandoned.length > 0) result += `，${abandoned.length} 个已废弃`;
+        if (pending.length > 0) {
+          result += "\n\n【待解决事件】\n";
+          pending.forEach((n) => { result += `  • ${n.originalSnippet?.slice(0, 50) || n.event}\n`; });
+        }
+        return result;
+      }
+
+      case "query_foreshadowing": {
+        const mem = useMemoryStore();
+        const items = mem.foreshadowing.foreshadowings;
+        if (items.length === 0) return "🔮 暂无伏笔记录。";
+        const grouped: Record<string, typeof items> = {};
+        for (const f of items) {
+          const st = f.status || "unknown";
+          if (!grouped[st]) grouped[st] = [];
+          grouped[st].push(f);
+        }
+        let result = `🔮 共 ${items.length} 个伏笔：\n`;
+        for (const [status, list] of Object.entries(grouped)) {
+          result += `\n[${status === "active" ? "活跃" : status === "strengthened" ? "已强化" : status === "ready" ? "待回收" : status === "recovered" ? "已回收" : status === "abandoned" ? "已废弃" : status}]\n`;
+          list.forEach((f) => { result += `  • ${f.creation.intent || f.creation.originalText?.slice(0, 40) || "未命名"}（第${f.creation.chapter}章）\n`; });
+        }
+        return result;
+      }
+
+      case "query_characters": {
+        const mem = useMemoryStore();
+        const chars = mem.characters;
+        if (chars.length === 0) return "👤 暂无角色数据。";
+        let result = `👤 共 ${chars.length} 个角色：\n`;
+        chars.forEach((c) => {
+          result += `\n【${c.name}】`;
+          if (c.currentState) {
+            const st: string[] = [];
+            if (c.currentState.physical) st.push(`体力:${c.currentState.physical}`);
+            if (c.currentState.mental) st.push(`心境:${c.currentState.mental}`);
+            if (c.currentState.social) st.push(`社交:${c.currentState.social}`);
+            if (st.length > 0) result += `\n  状态: ${st.join(", ")}`;
+          }
+          if (c.relationships?.length) {
+            const rels = c.relationships.slice(0, 5).map((r) => `${r.targetName}（${r.relation || "有关"}）`);
+            result += `\n  关系: ${rels.join("、")}`;
+          }
+          if (c.stateHistory?.length) {
+            const recent = c.stateHistory.slice(-3);
+            result += `\n  最近 ${recent.length} 次状态变化:`;
+            recent.forEach((h) => { result += `\n    第${h.chapter}章: ${h.triggerEvent?.slice(0, 30) || "变化"}`; });
+          }
+        });
+        return result;
+      }
+
+      case "query_world": {
+        const mem = useMemoryStore();
+        const canon = mem.worldCanon;
+        const parts: string[] = [];
+        if (canon.hardRules.length > 0) {
+          parts.push(`📜 硬规则（${canon.hardRules.length} 条）`);
+          canon.hardRules.forEach((r) => parts.push(`  • [${r.category}] ${r.rule}`));
+        }
+        if (canon.softRules.length > 0) {
+          parts.push(`📜 软规则（${canon.softRules.length} 条）`);
+          canon.softRules.forEach((r) => parts.push(`  • [${r.category}] ${r.currentBelief}`));
+        }
+        if (parts.length === 0) return "🌍 暂无世界观设定。";
+        return "🌍 世界观设定：\n" + parts.join("\n");
+      }
+
+      case "query_memory": {
+        const mem = useMemoryStore();
+        const parts: string[] = [];
+        const events = mem.timeline.events;
+        if (events.length > 0) parts.push(`📅 时间轴: ${events.length} 个事件`);
+        const pendingNodes = mem.causalityGraph.nodes.filter((n) => n.status === "pending");
+        if (pendingNodes.length > 0) parts.push(`🔗 待解决因果: ${pendingNodes.length} 个`);
+        const foreshadows = mem.foreshadowing.foreshadowings;
+        if (foreshadows.length > 0) {
+          const active = foreshadows.filter((f) => f.status === "active" || f.status === "strengthened" || f.status === "ready");
+          parts.push(`🔮 伏笔: ${foreshadows.length} 个（${active.length} 个活跃）`);
+        }
+        const chars = mem.characters;
+        if (chars.length > 0) parts.push(`👤 角色: ${chars.length} 个`);
+        if (parts.length === 0) return "🧠 记忆库暂无数据。";
+        return "🧠 记忆库摘要：\n" + parts.map((p) => "  • " + p).join("\n");
+      }
+
+      case "query_chapter": {
+        const ed = useEditorStore();
+        const ch = ed.currentChapter;
+        if (!ch || !ch.content?.trim()) return "✍️ 当前章节为空。";
+        const wordCount = ch.content.replace(/<[^>]*>/g, "").replace(/\s/g, "").length;
+        const vol = ed.volumes.find((v) => v.id === ch.volumeId);
+        const volLabel = vol ? `第${vol.number}卷` : "";
+        let result = `✍️ 当前：${volLabel} 第${ch.number}章 · ${ch.title || "无标题"}`;
+        result += `\n  字数: ${wordCount}`;
+        result += `\n  状态: ${ch.status === "draft" ? "草稿" : ch.status === "editing" ? "编辑中" : ch.status === "completed" ? "已完成" : ch.status}`;
+        result += `\n  内容预览: ${ch.content.replace(/<[^>]*>/g, "").slice(0, 200)}...`;
+        return result;
+      }
+    }
+  }
+
+  /** 执行工具链并驱动进度 UI */
+  async function executeToolsWithProgress(tools: ToolId[]): Promise<string> {
+    toolSteps.value = [];
+    showToolProgress.value = true;
+
+    // 步骤 1：分析问题
+    toolSteps.value.push({ id: "analyze", label: "分析你的问题", status: "running" });
+    await new Promise((r) => setTimeout(r, 150));
+    toolSteps.value[0].status = "success";
+
+    // 添加待执行工具步骤
+    for (const toolId of tools) {
+      toolSteps.value.push({
+        id: toolId,
+        label: TOOL_LABELS[toolId] || toolId,
+        status: "pending",
+      });
+    }
+
+    const results: string[] = [];
+
+    for (let i = 0; i < tools.length; i++) {
+      const toolId = tools[i];
+      const step = toolSteps.value[i + 1]; // +1 跳过分析步骤
+      if (!step) continue;
+
+      step.status = "running";
+
+      try {
+        const result = await executeTool(toolId);
+        results.push(result);
+        step.status = "success";
+        // 提取第一行作为摘要
+        const firstLine = result.split("\n")[0];
+        step.detail = firstLine.length > 40 ? firstLine.slice(0, 40) + "…" : firstLine;
+      } catch (err: any) {
+        step.status = "error";
+        step.detail = err?.message || "查询失败";
+      }
+
+      // 让 UI 有时间更新
+      await new Promise((r) => setTimeout(r, 250));
+    }
+
+    // 完成步骤
+    toolSteps.value.push({ id: "ready", label: "整理完成，准备回答", status: "running" });
+    await new Promise((r) => setTimeout(r, 150));
+    const readyStep = toolSteps.value.find((s) => s.id === "ready");
+    if (readyStep) readyStep.status = "success";
+
+    return results.join("\n\n---\n\n");
+  }
+
+  async function send(input: string) {
+    if (!input.trim() || isStreaming.value) return;
+
+    // Resolve model: use manual selection if set, otherwise fall back to router
+    if (!selectedProviderId.value || !selectedModelId.value) {
+      const router = useModelRouter();
+      const resolved = router.resolve("conversation");
+      if (resolved) {
+        selectedProviderId.value = resolved.providerId;
+        selectedModelId.value = resolved.modelId;
+      }
+    }
+
+    if (!selectedProviderId.value || !selectedModelId.value) {
+      error.value = "请先在模型管理中配置并启用至少一个模型";
+      return;
+    }
+
+    const provider = aiStore.getProvider(selectedProviderId.value);
+    if (!provider) {
+      error.value = "所选服务商不可用，请重新选择模型";
+      return;
+    }
+
+    error.value = null;
+    isStreaming.value = true;
+    streamingContent.value = "";
+
+    // ─── 意图分析与工具执行 ────────────────────
+    const tools = analyzeIntent(input.trim());
+    let toolContextResult = "";
+
+    if (tools.length > 0) {
+      toolContextResult = await executeToolsWithProgress(tools);
+    }
+
+    // Add user message
+    const userMsg: ChatEntry = {
+      id: nextId(),
+      role: "user",
+      content: input.trim(),
+      timestamp: Date.now(),
+    };
+    messages.value.push(userMsg);
+
+    // Add placeholder assistant message
+    const assistantId = nextId();
+    const assistantMsg: ChatEntry = {
+      id: assistantId,
+      role: "assistant",
+      content: "",
+      timestamp: Date.now(),
+    };
+    messages.value.push(assistantMsg);
+
+    // Build chat history for API
+    const apiMessages: ChatMessage[] = messages.value
+      .filter((m) => m.id !== assistantId) // exclude the placeholder
+      .map((m) => ({ role: m.role, content: m.content }));
+
+    // 注入工具查询结果作为上下文（当有工具被触发时，替换旧的被动注入）
+    if (toolContextResult) {
+      apiMessages.unshift({
+        role: "system",
+        content: `以下是系统根据你的问题查询到的数据，请基于这些数据回答：\n\n${toolContextResult}`,
+      });
+    } else {
+      // 降级：使用传统上下文注入
+      const contextStr = assembleChatContextString();
+      if (contextStr) {
+        apiMessages.unshift({ role: "system", content: contextStr });
+      }
+    }
+
+    // Prepend system prompt if set
+    if (sessionSystemPrompt.value.trim()) {
+      apiMessages.unshift({ role: "system", content: sessionSystemPrompt.value.trim() });
+    }
+
+    try {
+      // 工具执行完毕后清除进度（开始流式回答前保留进度供用户查看）
+      // 进度会在下次 send 时清除，或用户主动清除
+      const { stream, abort } = sendChatStream({
+        model: selectedModelId.value,
+        baseUrl: provider.baseUrl,
+        apiKey: provider.apiKey,
+        messages: apiMessages,
+        temperature: sessionTemperature.value,
+        maxTokens: sessionMaxTokens.value,
+      });
+      abortController = abort;
+
+      let fullContent = "";
+      for await (const chunk of stream) {
+        fullContent += chunk.content;
+        streamingContent.value = fullContent;
+
+        // Update the assistant message in real time
+        const idx = messages.value.findIndex((m) => m.id === assistantId);
+        if (idx >= 0) {
+          messages.value[idx] = { ...messages.value[idx], content: fullContent };
+        }
+
+        if (chunk.done) break;
+      }
+
+      // Final update
+      const idx = messages.value.findIndex((m) => m.id === assistantId);
+      if (idx >= 0) {
+        messages.value[idx] = {
+          ...messages.value[idx],
+          content: fullContent,
+          timestamp: Date.now(),
+        };
+      }
+
+      // Record usage
+      const estimatedTokens = Math.ceil(fullContent.length * 0.4);
+      useModelRouter().recordUsage("conversation", selectedProviderId.value, selectedModelId.value, estimatedTokens);
+    } catch (err: any) {
+      if (err.name === "AbortError") {
+        // User cancelled
+        const idx = messages.value.findIndex((m) => m.id === assistantId);
+        if (idx >= 0) {
+          messages.value[idx] = {
+            ...messages.value[idx],
+            content: streamingContent.value || "(已取消)",
+            timestamp: Date.now(),
+          };
+        }
+      } else {
+        error.value = err.message || "请求失败";
+        // Remove the empty assistant message on error
+        messages.value = messages.value.filter((m) => m.id !== assistantId);
+      }
+    } finally {
+      isStreaming.value = false;
+      streamingContent.value = "";
+      abortController = null;
+      syncAndPersist();
+    }
+  }
+
+  function stop() {
+    if (abortController) {
+      abortController();
+      abortController = null;
+    }
+  }
+
+  function clearConversation() {
+    messages.value = [
+      {
+        id: nextId(),
+        role: "assistant",
+        content: "你好，我是夜猫 AI 助手。有什么可以帮你的吗？",
+        timestamp: Date.now(),
+      },
+    ];
+    error.value = null;
+    syncAndPersist();
+  }
+
+  return {
+    messages,
+    isStreaming,
+    streamingContent,
+    error,
+    selectedProviderId,
+    selectedModelId,
+    sessionTemperature,
+    sessionMaxTokens,
+    sessionSystemPrompt,
+    ctxWritingContent,
+    ctxMemoryBank,
+    ctxTimeline,
+    ctxCausality,
+    ctxForeshadowing,
+    ctxWorldSetting,
+    ctxCharacterCards,
+    availableModels,
+    currentModelLabel,
+    selectFirstAvailable,
+    selectModel,
+    send,
+    stop,
+    clearConversation,
+    assembleChatContextString,
+    // 工具调用进度
+    toolSteps,
+    showToolProgress,
+    clearToolProgress,
+    // 多会话管理
+    sessions,
+    currentSessionId,
+    currentSession,
+    createSession,
+    switchSession,
+    deleteSession,
+    deleteSessions,
+    syncAndPersist,
+  };
+});
