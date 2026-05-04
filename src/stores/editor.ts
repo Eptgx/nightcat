@@ -210,6 +210,13 @@ export const useEditorStore = defineStore("editor", () => {
     saveToStorage(storageKey("current-chapter"), currentChapterId.value);
     saveToStorage(storageKey("volumes"), volumes.value);
     saveToStorage(storageKey("expanded-volumes"), Array.from(expandedVolumes.value));
+    // 显式写入 localStorage 合并键，作为加载时的双层保障
+    saveToStorage(`nightcat-editor:${projectId}`, {
+      volumes: volumes.value,
+      chapters: chapters.value,
+      currentChapterId: currentChapterId.value,
+      expandedVolumes: Array.from(expandedVolumes.value),
+    });
     // SQLite 同步（静默异步，不阻塞 UI）
     syncEditorToDatabase();
   }
@@ -294,7 +301,22 @@ export const useEditorStore = defineStore("editor", () => {
     // 防止异步操作期间用户已修改 store，覆盖用户操作
     if (dataVersion !== versionAtStart) return;
 
-    // 3. 比较时间戳：保留 localStorage 独立键中更新的数据
+    // 3. 校验 SQLite/merged 键数据的有效性：若返回的数据为空（无卷或无章节），
+    //    但 localStorage 独立键中有有效数据，则保留 localStorage 数据，
+    //    并将数据写回 SQLite 以修复不一致
+    const dbVolumes = (dbData.volumes as Volume[]) || [];
+    const dbChapters = (dbData.chapters as Chapter[]) || [];
+    if (dbVolumes.length === 0 || dbChapters.length === 0) {
+      const localCh = loadFromStorage<Chapter[]>(storageKey("chapters"), []);
+      const localVols = loadFromStorage<Volume[]>(storageKey("volumes"), []);
+      if (localCh.length > 0 && localVols.length > 0) {
+        // localStorage 有数据但 SQLite 是空的 → 保留 localStorage 数据并修复 SQLite
+        syncEditorToDatabase().catch(() => {});
+        return;
+      }
+    }
+
+    // 4. 比较时间戳：保留 localStorage 独立键中更新的数据
     //    防止因 SQLite 写入失败/陈旧导致内容被覆盖丢失
     const localChapters = loadFromStorage<Chapter[]>(storageKey("chapters"), []);
     const localVolumes = loadFromStorage<Volume[]>(storageKey("volumes"), []);

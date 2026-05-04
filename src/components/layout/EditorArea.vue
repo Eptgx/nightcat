@@ -602,7 +602,7 @@ function handleDragStart(index: number, volId: string) {
   dragVolId.value = volId;
 }
 
-function handleDrop(e: DragEvent, index: number, volId: string) {
+function handleDrop(_e: DragEvent, index: number, volId: string) {
   if (dragIndex.value === null || dragVolId.value !== volId || dragIndex.value === index) return;
   const volChapters = editor.chapters.filter((c) => c.volumeId === volId);
   const newChapters = [...volChapters];

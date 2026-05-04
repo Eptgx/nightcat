@@ -1,7 +1,7 @@
 # 夜猫 (NightCat) — AI 小说写作助手
 
 ![Tech Stack](https://img.shields.io/badge/Stack-Tauri%202%20%7C%20Vue%203%20%7C%20TypeScript-blue)
-![Version](https://img.shields.io/badge/Version-0.2.0--alpha-orange)
+![Version](https://img.shields.io/badge/Version-0.2.2--alpha-orange)
 
 **夜猫** 是一款基于 Tauri 2 构建的跨平台桌面小说写作工具，深度集成多种 AI 模型。核心解决 300 万字级别超长文本的记忆幻觉问题，通过五维记忆矩阵与阶梯式记忆压缩实现零遗忘、零矛盾的创作体验。
 
@@ -159,7 +159,7 @@ nightcat/
 
 ## 开发规划
 
-项目处于早期开发阶段（v0.1.0-alpha），以下功能正在逐步完善中：
+项目处于早期开发阶段（v0.2.2-alpha），以下功能正在逐步完善中：
 
 - [x] 多项目/多书籍管理
 - [x] 章节编辑器（TipTap）
