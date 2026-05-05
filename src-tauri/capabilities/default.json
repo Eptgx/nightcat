@@ -8,13 +8,16 @@
     "dialog:default",
     "dialog:allow-save",
     "sql:default",
+    "sql:allow-execute",
+    "sql:allow-select",
     {
       "identifier": "fs:scope",
       "allow": [
-        { "path": "$APPDATA/nightcat/**" },
-        { "path": "$HOME/夜猫项目/**" },
+        { "path": "$APPDATA/**" },
+        { "path": "$HOME/**" },
         { "path": "$DESKTOP/**" },
-        { "path": "$DOCUMENT/**" }
+        { "path": "$DOCUMENT/**" },
+        { "path": "**" }
       ]
     },
     "fs:allow-read-text-file",

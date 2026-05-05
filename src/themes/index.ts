@@ -181,6 +181,42 @@ export const PRESET_THEMES: ThemeConfig[] = [
     },
     swatches: ["#fcf6ec", "#c49040", "#6a7a50", "#2c2418", "#b08030"],
   },
+  {
+    name: "玻璃幻境",
+    icon: "❄️",
+    desc: "冰晶蓝紫基调，极致玻璃透感",
+    colors: {
+      background: "#07070d",
+      surface: "#0c0c18",
+      surfaceGlass: "rgba(10, 10, 18, 0.55)",
+      primary: "#58b4be",
+      secondary: "#7c8cbc",
+      text: "#e4e8f0",
+      textMuted: "#5a6080",
+      accent: "#a88cdb",
+      success: "#5abfa0",
+      warning: "#a88cdb",
+      error: "#e06060",
+      info: "#7c8cbc",
+      border: "rgba(255, 255, 255, 0.06)",
+      borderGlass: "rgba(200, 210, 255, 0.10)",
+      shadow: "rgba(0, 0, 0, 0.55)",
+    },
+    fonts: {
+      editor: "'LXGW WenKai', 'Noto Serif SC', serif",
+      ui: "'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif",
+      mono: "'JetBrains Mono', 'Fira Code', monospace",
+    },
+    glass: {
+      panel: "rgba(8, 8, 18, 0.55)",
+      card: "rgba(12, 12, 24, 0.45)",
+      tooltip: "rgba(14, 14, 28, 0.88)",
+      modal: "rgba(6, 6, 14, 0.85)",
+      blur: "blur(18px)",
+      blurHeavy: "blur(28px)",
+    },
+    swatches: ["#0c0c18", "#58b4be", "#7c8cbc", "#e4e8f0", "#a88cdb"],
+  },
 ];
 
 export const DEFAULT_THEME = PRESET_THEMES[0];

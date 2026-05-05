@@ -344,6 +344,25 @@ export const useChatStore = defineStore("chat", () => {
           segments.push('【角色动态】\n' + charSegments.join('\n'));
         }
 
+        // 事件动态
+        const eventSegments: string[] = [];
+        for (const key of extractionKeys) {
+          const ex = extractions[key];
+          if (ex.eventDynamics?.length) {
+            for (const ed of ex.eventDynamics) {
+              const parts2: string[] = [`  [${ed.type}] 第${ex.chapterNumber}章`];
+              if (ed.description) parts2.push(`描述: ${ed.description}`);
+              if (ed.importance) parts2.push(`重要度: ${ed.importance}`);
+              if (ed.involvedCharacters?.length) parts2.push(`角色: ${ed.involvedCharacters.join(', ')}`);
+              if (ed.location) parts2.push(`地点: ${ed.location}`);
+              eventSegments.push(parts2.join(' | '));
+            }
+          }
+        }
+        if (eventSegments.length > 0) {
+          segments.push('【事件动态】\n' + eventSegments.join('\n'));
+        }
+
         // 章节摘要
         const summarySegments: string[] = [];
         for (const key of extractionKeys) {

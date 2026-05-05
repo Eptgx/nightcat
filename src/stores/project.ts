@@ -42,6 +42,9 @@ export const useProjectStore = defineStore("project", () => {
 
   const currentProjectId = ref("novel-001");
 
+  /** initFileSystem 防重入锁 */
+  let initLock: Promise<void> | null = null;
+
   const project = computed<NovelProject>({
     get: () =>
       projects.value.find((p) => p.id === currentProjectId.value) ??
@@ -81,10 +84,13 @@ export const useProjectStore = defineStore("project", () => {
       const { appDataDir, join } = await import("@tauri-apps/api/path");
       const { readTextFile } = await import("@tauri-apps/plugin-fs");
       const settingsPath = await join(await appDataDir(), ".nightcat-settings.json");
-      const content = await readTextFile(settingsPath);
+      const content = await readTextFile(settingsPath, { baseDir: undefined });
       const data = JSON.parse(content);
       return data.projectDataPath || "";
-    } catch { return ""; }
+    } catch (err) {
+      console.warn("[ProjectStore] readPersistedSettings 失败:", err);
+      return "";
+    }
   }
 
   /**
@@ -98,8 +104,8 @@ export const useProjectStore = defineStore("project", () => {
       const { writeTextFile, mkdir } = await import("@tauri-apps/plugin-fs");
       const baseDir = await appDataDir();
       const settingsPath = await join(baseDir, ".nightcat-settings.json");
-      try { await mkdir(baseDir, { recursive: true }); } catch {}
-      await writeTextFile(settingsPath, JSON.stringify({ projectDataPath: path }, null, 2));
+      try { await mkdir(baseDir, { recursive: true, baseDir: undefined }); } catch {}
+      await writeTextFile(settingsPath, JSON.stringify({ projectDataPath: path }, null, 2), { baseDir: undefined });
     } catch { /* 路径配置持久化失败，不影响应用正常运行 */ }
   }
 
@@ -162,56 +168,78 @@ export const useProjectStore = defineStore("project", () => {
 
   /** 初始化文件系统（自动使用用户配置的项目数据路径） */
   async function initFileSystem(dir?: string) {
-    const fs = useLocalFS();
-
-    // 路径优先级：传入参数 > 文件系统持久化配置 > localStorage > appDataDir 默认
-    let targetDir = dir;
-    if (!targetDir) {
-      try { targetDir = localStorage.getItem("nightcat-project-data-path") || ""; } catch {}
-    }
-    if (!targetDir && fs.isTauri) {
-      targetDir = await readPersistedSettings();
-    }
-    if (!targetDir && fs.isTauri) {
-      try {
-        const { appDataDir } = await import("@tauri-apps/api/path");
-        targetDir = await appDataDir();
-      } catch {}
+    // 防重入：正在执行中时等待完成，然后重新执行
+    if (initLock) {
+      await initLock;
+      return initFileSystem(dir);
     }
 
-    if (targetDir) {
-      projectDir.value = targetDir;
-      fs.setBasePath(targetDir);
-      // 同步到两处持久化存储，确保一致性
-      try { localStorage.setItem("nightcat-project-data-path", targetDir); } catch {}
-      await persistSettings(targetDir);
-    }
+    initLock = (async () => {
+      const fs = useLocalFS();
 
-    try {
-      const exists = await fs.configExists();
-      if (!exists) {
-        // 新建项目目录结构
-        await fs.createProjectStructure();
-        // 写入初始配置文件
-        const config = buildConfig();
-        await fs.writeConfig(JSON.stringify(config, null, 2));
-      } else {
-        // 配置文件已存在 → 加载配置并同步到内存 store
-        const loaded = await loadConfig();
-        if (loaded) {
-          const idx = projects.value.findIndex((p) => p.id === loaded.project.id);
-          if (idx >= 0) {
-            projects.value[idx] = { ...loaded.project };
-          } else {
-            projects.value.unshift(loaded.project);
-            currentProjectId.value = loaded.project.id;
-          }
+      // 路径优先级：传入参数 > 文件系统持久化配置 > localStorage > appDataDir 默认
+      let targetDir = dir;
+      if (!targetDir) {
+        try { targetDir = localStorage.getItem("nightcat-project-data-path") || ""; } catch {}
+      }
+      if (!targetDir && fs.isTauri) {
+        targetDir = await readPersistedSettings();
+      }
+      if (!targetDir && fs.isTauri) {
+        try {
+          const { appDataDir } = await import("@tauri-apps/api/path");
+          targetDir = await appDataDir();
+        } catch (err) {
+          console.warn("[ProjectStore] appDataDir 获取失败:", err);
         }
       }
-      fsReady.value = true;
-    } catch (err) {
-      console.error("[ProjectFS] 初始化失败:", err);
-      fsReady.value = false;
+
+      if (targetDir) {
+        projectDir.value = targetDir;
+        fs.setBasePath(targetDir);
+        // 同步到两处持久化存储，确保一致性
+        try { localStorage.setItem("nightcat-project-data-path", targetDir); } catch {}
+        await persistSettings(targetDir);
+        // 同步到 dataManager store 的 projectDataPath，确保 UI 显示正确
+        import("./dataManager").then(({ useDataManager }) => {
+          useDataManager().projectDataPath = targetDir;
+        }).catch(() => {});
+      }
+
+      try {
+        const exists = await fs.configExists();
+        if (!exists) {
+          // 新建项目目录结构
+          await fs.createProjectStructure();
+          // 写入初始配置文件
+          const config = buildConfig();
+          await fs.writeConfig(JSON.stringify(config, null, 2));
+        } else {
+          // 配置文件已存在 → 加载配置并同步到内存 store
+          const loaded = await loadConfig();
+          if (loaded) {
+            const idx = projects.value.findIndex((p) => p.id === loaded.project.id);
+            if (idx >= 0) {
+              projects.value[idx] = { ...loaded.project };
+            } else {
+              projects.value.unshift(loaded.project);
+              currentProjectId.value = loaded.project.id;
+            }
+          }
+          // 确保目录结构存在（可能之前只创建了配置文件，未创建子目录）
+          await fs.createProjectStructure();
+        }
+        fsReady.value = true;
+      } catch (err) {
+        console.error("[ProjectFS] 初始化失败:", err);
+        fsReady.value = false;
+      }
+    })();
+
+    try {
+      return await initLock;
+    } finally {
+      initLock = null;
     }
   }
 

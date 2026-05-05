@@ -188,6 +188,20 @@ export const useMemoryStore = defineStore("memory", () => {
       const dbData = await svc.loadMemoryMatrix<PersistedMatrix>(projectId);
       if (!dbData || !dbData.timeline) return;
 
+      // 如果 localStorage 已有该项目的矩阵数据，优先保留（兼容导入恢复场景）
+      // 避免 SQLite 中的旧数据覆盖刚刚导入的正确数据
+      try {
+        const localRaw = localStorage.getItem(storageKey());
+        if (localRaw) {
+          const localData = JSON.parse(localRaw) as PersistedMatrix;
+          if (localData.lastUpdatedChapter >= dbData.lastUpdatedChapter) {
+            // 保留 localStorage 数据并同步写回 SQLite
+            syncMatrixToDatabase(matrix.value as PersistedMatrix).catch(() => {});
+            return;
+          }
+        }
+      } catch {}
+
       matrix.value = dbData;
       // 同步回 localStorage
       localStorage.setItem(storageKey(), JSON.stringify(dbData));

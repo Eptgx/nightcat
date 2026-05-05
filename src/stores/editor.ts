@@ -335,8 +335,9 @@ export const useEditorStore = defineStore("editor", () => {
         return t > max ? t : max;
       }, 0);
 
-      // 如果 localStorage 数据更新，保留它并同步写回 SQLite
-      if (localMaxUpdated > dbMaxUpdated) {
+      // 如果 localStorage 数据更新（或时间戳相同），保留它并同步写回 SQLite
+      // 使用 >= 确保导入恢复的数据不被 SQLite 旧数据覆盖
+      if (localMaxUpdated >= dbMaxUpdated) {
         const validVolIds = new Set(volumes.value.map((v) => v.id));
         chapters.value = localChapters.filter((c) => validVolIds.has(c.volumeId));
         volumes.value = localVolumes;

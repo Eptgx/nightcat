@@ -2,12 +2,11 @@
  * 本地文件系统封装
  *
  * Tauri @tauri-apps/plugin-fs 的浏览器兼容封装。
- * 在 Tauri 桌面环境中使用真实文件系统，在浏览器开发环境中
- * 使用 localStorage 虚拟文件系统作为 fallback。
- *
- * @see 夜猫开发文档.md 3.1 节 — 项目文件结构
- * @see 开发执行计划.md 7.1 — 本地文件系统
+ * - Tauri 桌面环境 → 真实文件系统
+ * - 浏览器开发环境 → IndexedDB 虚拟文件系统（容量远超 localStorage）
  */
+
+import { IDBStorage } from "./idb-storage";
 
 // ─── Tauri 环境检测 ─────────────────────────────────
 
@@ -15,7 +14,7 @@ function isTauriEnv(): boolean {
   return typeof window !== "undefined" && "__TAURI__" in window;
 }
 
-// ─── 浏览器 fallback：localStorage 虚拟文件系统 ───────
+// ─── 浏览器 fallback 键名前缀 ─────────────────────────
 
 const FS_PREFIX = "nightcat-fs:";
 
@@ -23,33 +22,11 @@ function fsKey(path: string): string {
   return FS_PREFIX + path.replace(/\\/g, "/");
 }
 
-function isVirtualDir(path: string): boolean {
-  const prefix = fsKey(path) + "/";
-  for (let i = 0; i < localStorage.length; i++) {
-    const key = localStorage.key(i);
-    if (key?.startsWith(prefix)) return true;
-  }
-  return false;
-}
-
-function getVirtualChildren(dirPath: string): string[] {
-  const prefix = fsKey(dirPath) + "/";
-  const names = new Set<string>();
-  for (let i = 0; i < localStorage.length; i++) {
-    const key = localStorage.key(i);
-    if (key?.startsWith(prefix)) {
-      const rel = key.slice(prefix.length);
-      const name = rel.split("/")[0];
-      if (name) names.add(name);
-    }
-  }
-  return Array.from(names);
-}
-
 // ─── 路径工具 ─────────────────────────────────────────
 
 export function joinPath(...segments: string[]): string {
   return segments
+    .filter((s) => s.length > 0)
     .join("/")
     .replace(/\/+/g, "/")
     .replace(/\/$/, "");
@@ -103,6 +80,8 @@ const PROJECT_DIR_SPEC: DirSpec = {
 export class LocalFS {
   private _basePath = "";
   private _tauri = isTauriEnv();
+  private _idb: IDBStorage | null = null;
+  private _idbInitPromise: Promise<void> | null = null;
 
   /** 当前项目根目录路径 */
   get basePath(): string {
@@ -129,6 +108,21 @@ export class LocalFS {
     return joinPath(this._basePath, relativePath);
   }
 
+  /** 确保 IndexedDB 存储已初始化（浏览器降级模式） */
+  private ensureIDB(): Promise<void> {
+    if (this._tauri) return Promise.resolve();
+    if (this._idb) return Promise.resolve();
+    if (this._idbInitPromise) return this._idbInitPromise;
+
+    this._idbInitPromise = (async () => {
+      const storage = new IDBStorage();
+      await storage.init();
+      this._idb = storage;
+    })();
+
+    return this._idbInitPromise;
+  }
+
   // ─── 文件读取 ─────────────────────────────────
 
   /** 读取文本文件内容 */
@@ -140,8 +134,9 @@ export class LocalFS {
       return await readTextFile(path, { baseDir: undefined as any });
     }
 
-    // Browser fallback
-    const data = localStorage.getItem(fsKey(path));
+    // Browser fallback: IndexedDB
+    await this.ensureIDB();
+    const data = this._idb!.getItem(fsKey(path));
     if (data === null) throw new Error(`ENOENT: file not found: ${path}`);
     return data;
   }
@@ -156,8 +151,9 @@ export class LocalFS {
       return;
     }
 
-    // Browser fallback
-    localStorage.setItem(fsKey(path), content);
+    // Browser fallback: IndexedDB
+    await this.ensureIDB();
+    this._idb!.setItem(fsKey(path), content);
   }
 
   /** 检查文件或目录是否存在 */
@@ -166,33 +162,34 @@ export class LocalFS {
 
     if (this._tauri) {
       const { exists } = await import("@tauri-apps/plugin-fs");
-      return await exists(path);
+      return await exists(path, { baseDir: undefined as any });
     }
 
-    // Browser fallback
+    // Browser fallback: IndexedDB
+    await this.ensureIDB();
     const key = fsKey(path);
-    return localStorage.getItem(key) !== null || isVirtualDir(path);
+    return this._idb!.getItem(key) !== null || this.isVirtualDir(key);
   }
 
   /** 创建目录（含父目录） */
   async mkdir(dirPath: string): Promise<void> {
-    const path = this.absPath(dirPath);
-
     if (this._tauri) {
+      const path = this.absPath(dirPath);
       const { mkdir } = await import("@tauri-apps/plugin-fs");
-      await mkdir(path, { recursive: true });
+      await mkdir(path, { baseDir: undefined as any, recursive: true });
       return;
     }
 
-    // Browser fallback: 仅标记目录存在
-    const key = fsKey(path);
-    if (localStorage.getItem(key) === null) {
-      localStorage.setItem(key, "__DIR__");
+    // Browser fallback: IndexedDB
+    await this.ensureIDB();
+    const key = fsKey(this.absPath(dirPath));
+    if (this._idb!.getItem(key) === null) {
+      this._idb!.setItem(key, "__DIR__");
     }
 
-    // 递归创建父目录
-    const parent = dirname(path);
-    if (parent && parent !== "." && parent !== "/") {
+    // 递归创建父目录（使用原始相对路径，避免 absPath 二次拼接）
+    const parent = dirname(dirPath.replace(/\\/g, "/"));
+    if (parent && parent !== "." && parent !== "/" && parent !== dirPath.replace(/\\/g, "/")) {
       await this.mkdir(parent);
     }
   }
@@ -207,18 +204,17 @@ export class LocalFS {
       return;
     }
 
-    // Browser fallback
+    // Browser fallback: IndexedDB
+    await this.ensureIDB();
     const key = fsKey(path);
     if (recursive) {
       const prefix = key + "/";
-      const toRemove: string[] = [];
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i);
-        if (k?.startsWith(prefix) || k === key) toRemove.push(k);
-      }
-      toRemove.forEach((k) => localStorage.removeItem(k));
+      const toRemove = this._idb!.keys().filter(
+        (k) => k.startsWith(prefix) || k === key
+      );
+      toRemove.forEach((k) => this._idb!.removeItem(k));
     } else {
-      localStorage.removeItem(key);
+      this._idb!.removeItem(key);
     }
   }
 
@@ -228,7 +224,7 @@ export class LocalFS {
 
     if (this._tauri) {
       const { readDir } = await import("@tauri-apps/plugin-fs");
-      const entries = await readDir(path);
+      const entries = await readDir(path, { baseDir: undefined as any });
       return entries.map((e) => ({
         name: e.name ?? "",
         path: joinPath(path, e.name ?? ""),
@@ -236,13 +232,14 @@ export class LocalFS {
       }));
     }
 
-    // Browser fallback
-    const names = getVirtualChildren(path);
+    // Browser fallback: IndexedDB
+    await this.ensureIDB();
+    const names = this.getVirtualChildren(path);
     const entries: FsEntry[] = names.map((name) => {
       const childPath = joinPath(path, name);
       const childKey = fsKey(childPath);
-      const raw = localStorage.getItem(childKey);
-      const isDirectory = raw === "__DIR__" || isVirtualDir(childPath);
+      const raw = this._idb!.getItem(childKey);
+      const isDirectory = raw === "__DIR__" || this.isVirtualDir(childKey);
       return {
         name,
         path: childPath,
@@ -250,7 +247,35 @@ export class LocalFS {
         ...(isDirectory ? {} : { size: (raw ?? "").length }),
       };
     });
-    return entries.sort((a, b) => (a.isDirectory === b.isDirectory ? a.name.localeCompare(b.name) : a.isDirectory ? -1 : 1));
+    return entries.sort((a, b) =>
+      a.isDirectory === b.isDirectory
+        ? a.name.localeCompare(b.name)
+        : a.isDirectory
+          ? -1
+          : 1
+    );
+  }
+
+  // ─── IndexedDB 虚拟目录辅助方法 ──────────────────
+
+  /** 检查某个键是否为虚拟目录（有其他键以其为前缀） */
+  private isVirtualDir(key: string): boolean {
+    const prefix = key + "/";
+    return this._idb!.keys().some((k) => k.startsWith(prefix));
+  }
+
+  /** 获取给定目录路径下的直接子条目名称列表 */
+  private getVirtualChildren(dirPath: string): string[] {
+    const prefix = fsKey(dirPath) + "/";
+    const names = new Set<string>();
+    for (const key of this._idb!.keys()) {
+      if (key.startsWith(prefix)) {
+        const rel = key.slice(prefix.length);
+        const name = rel.split("/")[0];
+        if (name) names.add(name);
+      }
+    }
+    return Array.from(names);
   }
 
   // ─── 项目目录结构操作 ─────────────────────────

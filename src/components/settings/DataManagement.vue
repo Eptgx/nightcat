@@ -38,6 +38,10 @@ async function handleImport() {
   try {
     const result = await dm.importFromFile();
     showStatus(result.message, result.success ? "success" : "error");
+    if (result.success) {
+      // 导入成功后延迟刷新页面，使 store 从新写入的 localStorage 重新初始化
+      setTimeout(() => window.location.reload(), 1500);
+    }
   } catch (e) {
     showStatus(`导入失败: ${String(e)}`, "error");
   } finally {
@@ -53,29 +57,6 @@ async function handleImport() {
       <p class="panel-desc">管理数据存储路径，备份与恢复全部数据</p>
     </div>
 
-    <!-- 存储路径 -->
-    <div class="settings-card">
-      <div class="card-title">数据存储路径</div>
-      <div class="path-row">
-        <button class="action-btn secondary" @click="dm.selectStoragePath">
-          📁 选择文件夹
-        </button>
-        <span v-if="dm.storagePath" class="path-value">{{ dm.storagePath }}</span>
-        <span v-else class="path-value default">使用默认位置</span>
-        <button
-          v-if="dm.storagePath"
-          class="action-btn-sm"
-          @click="dm.setStoragePath('')"
-          title="恢复默认"
-        >
-          ✕
-        </button>
-      </div>
-      <p class="path-hint">
-        设置导出/导入时的默认保存目录
-      </p>
-    </div>
-
     <!-- 项目数据存储位置 -->
     <div class="settings-card">
       <div class="card-title">项目数据位置</div>
@@ -83,20 +64,36 @@ async function handleImport() {
         <button class="action-btn secondary" @click="dm.selectProjectDataPath()">
           📁 选择文件夹
         </button>
-        <span v-if="dm.projectDataPath" class="path-value">{{ dm.projectDataPath }}</span>
-        <span v-else class="path-value default">使用默认位置</span>
-        <button
-          v-if="dm.projectDataPath"
-          class="action-btn-sm"
-          @click="dm.setProjectDataPath('')"
-          title="恢复默认"
-        >
-          ✕
-        </button>
+
+        <!-- 有待确认的路径 -->
+        <template v-if="dm.pendingProjectDataPath">
+          <span class="path-value pending">{{ dm.pendingProjectDataPath }}</span>
+          <span class="pending-badge">待保存</span>
+          <button class="action-btn primary" @click="dm.confirmProjectDataPath()">
+            ✓ 确认保存
+          </button>
+          <button class="action-btn secondary" @click="dm.cancelPendingPath()">
+            取消
+          </button>
+        </template>
+
+        <!-- 无待确认路径，显示已保存的路径 -->
+        <template v-else>
+          <span v-if="dm.projectDataPath" class="path-value">{{ dm.projectDataPath }}</span>
+          <span v-else class="path-value default">使用默认位置</span>
+          <button
+            v-if="dm.projectDataPath"
+            class="action-btn-sm"
+            @click="dm.setProjectDataPath('')"
+            title="恢复默认"
+          >
+            ✕
+          </button>
+        </template>
       </div>
       <p class="path-hint">
         当前：{{ dm.currentDataPath }}<br>
-        修改后立即生效，数据将保存到新位置
+        选择文件夹后点击"确认保存"生效，数据将保存到新位置
       </p>
     </div>
 
@@ -169,6 +166,18 @@ async function handleImport() {
 .path-value.default {
   font-style: italic;
   opacity: 0.35;
+}
+.path-value.pending {
+  color: var(--primary, #c45c48);
+  font-weight: 500;
+}
+.pending-badge {
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(196, 92, 72, 0.15);
+  color: var(--primary, #c45c48);
+  font-weight: 500;
 }
 .data-location-row {
   display: flex;
