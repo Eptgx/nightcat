@@ -296,6 +296,7 @@ export const useProjectStore = defineStore("project", () => {
   ): Promise<boolean> {
     const fs = useLocalFS();
     try {
+      await fs.createVolumeDir(volId);
       await fs.writeChapter(volId, chId, markdown);
       return true;
     } catch (err) {

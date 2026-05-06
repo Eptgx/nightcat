@@ -162,6 +162,7 @@ export const useMemoryStore = defineStore("memory", () => {
   watch(matrix, (val) => {
     localStorage.setItem(storageKey(), JSON.stringify(val));
     syncMatrixToDatabase(val);
+    useProjectStore().saveMemoryToFS(val).catch(() => {});
   }, { deep: true });
 
   // ─── SQLite 数据库持久化 ────────────────────────────
@@ -255,6 +256,8 @@ export const useMemoryStore = defineStore("memory", () => {
     localStorage.setItem(`nightcat-${targetProjectId}-memory-matrix`, JSON.stringify(matrix.value));
     // 同步到 SQLite
     syncMatrixToDatabase(matrix.value as PersistedMatrix);
+    // 同步到文件系统 memory/ 目录
+    useProjectStore().saveMemoryToFS(matrix.value).catch(() => {});
   }
 
   /** 切换并加载指定项目的矩阵数据 */
