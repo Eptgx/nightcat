@@ -1,3 +1,5 @@
+import { apiFetch } from "./fetch-wrapper";
+
 export interface ChatMessage {
   role: "user" | "assistant" | "system";
   content: string;
@@ -29,7 +31,7 @@ export interface CompletionResponse {
 }
 
 export async function sendChatCompletion(req: ChatRequest): Promise<CompletionResponse> {
-  const response = await fetch(`${req.baseUrl}/chat/completions`, {
+  const response = await apiFetch(`${req.baseUrl}/chat/completions`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -75,7 +77,7 @@ export function sendChatStream(req: ChatRequest): {
   const controller = new AbortController();
 
   const stream = (async function* () {
-    const response = await fetch(`${req.baseUrl}/chat/completions`, {
+    const response = await apiFetch(`${req.baseUrl}/chat/completions`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",

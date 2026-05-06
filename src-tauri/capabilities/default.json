@@ -28,6 +28,21 @@
     "fs:allow-read-dir",
     "fs:allow-rename",
     "fs:allow-copy-file",
-    "fs:allow-stat"
+    "fs:allow-stat",
+    {
+      "identifier": "http:default",
+      "allow": [
+        { "url": "https://api.longcat.chat/**" },
+        { "url": "https://api.deepseek.com/**" },
+        { "url": "https://api.siliconflow.cn/**" },
+        { "url": "https://dashscope.aliyuncs.com/**" },
+        { "url": "https://ark.cn-beijing.volces.com/**" },
+        { "url": "https://qianfan.baidupcs.com/**" },
+        { "url": "https://api.moonshot.cn/**" },
+        { "url": "https://api.openai.com/**" },
+        { "url": "https://api.anthropic.com/**" },
+        { "url": "http://localhost:**" }
+      ]
+    }
   ]
 }

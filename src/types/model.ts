@@ -51,7 +51,21 @@ export interface ModelUsage {
   totalCalls: number;
 }
 
-export const PROVIDER_TEMPLATES: { id: string; name: string; icon: string; baseUrl: string }[] = [
+export interface ProviderTemplate {
+  id: string;
+  name: string;
+  icon: string;
+  baseUrl: string;
+  defaultModels?: AIModel[];
+}
+
+export const PROVIDER_TEMPLATES: ProviderTemplate[] = [
+  { id: "meituan", name: "美团", icon: "🐱", baseUrl: "https://api.longcat.chat/openai/v1", defaultModels: [
+    { id: "LongCat-Flash-Chat", name: "LongCat-Flash-Chat", enabled: true, contextWindow: 256000 },
+    { id: "LongCat-Flash-Thinking", name: "LongCat-Flash-Thinking", enabled: true, contextWindow: 256000 },
+    { id: "LongCat-Flash-Thinking-2601", name: "LongCat-Flash-Thinking-2601", enabled: true, contextWindow: 256000 },
+    { id: "LongCat-Flash-Lite", name: "LongCat-Flash-Lite", enabled: true, contextWindow: 256000 },
+  ]},
   { id: "deepseek", name: "DeepSeek", icon: "🔮", baseUrl: "https://api.deepseek.com/v1" },
   { id: "siliconflow", name: "硅基流动", icon: "⚡", baseUrl: "https://api.siliconflow.cn/v1" },
   { id: "aliyun-bailian", name: "阿里百炼", icon: "☁️", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1" },

@@ -1,0 +1,14 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(curl -s --connect-timeout 5 \"https://api.longcat.chat/openai/v1/models\")",
+      "Bash(npx vue-tsc *)",
+      "Bash(curl -s -w \"\\\\nHTTP_CODE:%{http_code}\" --connect-timeout 10 -X POST \"https://api.longcat.chat/openai/v1/chat/completions\" -H \"Content-Type: application/json\" -d '{\"model\":\"LongCat-Flash-Chat\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":1}')",
+      "Bash(curl -s -w \"\\\\nHTTP:%{http_code}\\\\nTIME:%{time_total}s\" --connect-timeout 10 -X POST \"https://api.longcat.chat/openai/v1/chat/completions\" -H \"Content-Type: application/json\" -H \"Authorization: Bearer test-key\" -d '{\"model\":\"LongCat-Flash-Chat\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":1}')",
+      "Bash(nslookup api.longcat.chat)",
+      "Bash(curl -sSv --connect-timeout 5 \"https://api.longcat.chat/openai/v1/models\")",
+      "Bash(openssl s_client -connect api.longcat.chat:443 -servername api.longcat.chat)",
+      "Bash(curl -s -w \"\\\\nHTTP:%{http_code}\" --connect-timeout 5 -4 -X POST \"https://api.longcat.chat/openai/v1/chat/completions\" -H \"Content-Type: application/json\" -d '{\"model\":\"LongCat-Flash-Chat\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":1}')"
+    ]
+  }
+}

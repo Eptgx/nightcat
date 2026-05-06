@@ -1,7 +1,7 @@
 # 夜猫 (NightCat) — AI 小说写作助手
 
 ![Tech Stack](https://img.shields.io/badge/Stack-Tauri%202%20%7C%20Vue%203%20%7C%20TypeScript-blue)
-![Version](https://img.shields.io/badge/Version-0.2.2--alpha-orange)
+![Version](https://img.shields.io/badge/Version-0.2.4--alpha-orange)
 
 **夜猫** 是一款基于 Tauri 2 构建的跨平台桌面小说写作工具，深度集成多种 AI 模型。核心解决 300 万字级别超长文本的记忆幻觉问题，通过五维记忆矩阵与阶梯式记忆压缩实现零遗忘、零矛盾的创作体验。
 
@@ -14,7 +14,7 @@
 - 自动保存与崩溃恢复保障数据安全
 
 ### 🤖 AI 写作辅助
-- **多模型路由**：同时接入 DeepSeek、OpenAI、Claude、月之暗面、硅基流动、阿里百炼、字节火山、百度千帆等主流模型
+- **多模型路由**：同时接入 美团 (LongCat)、DeepSeek、OpenAI、Claude、月之暗面、硅基流动、阿里百炼、字节火山、百度千帆等 10 大主流模型
 - **写作模式**：续写、润色、生成大纲、全文审阅
 - **流式输出**：实时显示 AI 生成内容
 - **任务绑定**：为不同写作任务指定不同的模型与备用模型
@@ -67,7 +67,7 @@
 | 文本编辑器 | [Tiptap](https://tiptap.dev/) |
 | 图表 | [ECharts](https://echarts.apache.org/) / [vue-echarts](https://github.com/ecomfe/vue-echarts) |
 | 关系图谱 | [@antv/g6](https://g6.antv.antgroup.com/) |
-| 后端插件 | Tauri SQLite / FS / Dialog / Opener |
+| 后端插件 | Tauri SQLite / FS / Dialog / Opener / HTTP |
 | 日期处理 | [dayjs](https://day.js.org/) |
 
 ## 快速开始

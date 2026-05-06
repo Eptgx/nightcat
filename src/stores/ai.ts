@@ -3,13 +3,33 @@ import { ref, computed, watch } from "vue";
 import type { ModelProvider, AIModel } from "../types/model";
 import { PROVIDER_TEMPLATES } from "../types/model";
 import { syncToDB } from "../api/storage/database-service";
+import { apiFetch } from "../api/ai/fetch-wrapper";
 
 const STORAGE_KEY = "nightcat-ai-providers";
 
 function loadProviders(): ModelProvider[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) return JSON.parse(raw);
+    if (raw) {
+      const existing = JSON.parse(raw) as ModelProvider[];
+      // Merge new template providers that don't exist in saved data
+      const existingIds = new Set(existing.map((p) => p.id));
+      const now = new Date().toISOString();
+      const newProviders = PROVIDER_TEMPLATES
+        .filter((t) => !existingIds.has(t.id))
+        .map((t) => ({
+          ...t,
+          apiKey: "",
+          enabled: false,
+          models: t.defaultModels ? [...t.defaultModels] : [],
+          defaultParams: { temperature: 0.7, maxTokens: 4096 },
+          systemPromptId: undefined,
+          createdAt: now,
+          updatedAt: now,
+        }));
+      if (newProviders.length > 0) return [...existing, ...newProviders];
+      return existing;
+    }
   } catch {}
   return initDefaultProviders();
 }
@@ -20,7 +40,7 @@ function initDefaultProviders(): ModelProvider[] {
     ...t,
     apiKey: "",
     enabled: false,
-    models: [],
+    models: t.defaultModels ? [...t.defaultModels] : [],
     defaultParams: { temperature: 0.7, maxTokens: 4096 },
     systemPromptId: undefined,
     createdAt: now,
@@ -72,7 +92,7 @@ export const useAIStore = defineStore("ai", () => {
         baseUrl: template.baseUrl,
         apiKey: "",
         enabled: false,
-        models: [],
+        models: template.defaultModels ? [...template.defaultModels] : [],
         defaultParams: { temperature: 0.7, maxTokens: 4096 },
         systemPromptId: undefined,
       });
@@ -95,48 +115,83 @@ export const useAIStore = defineStore("ai", () => {
     if (!provider) return { success: false, error: "未找到服务商" };
     if (!provider.baseUrl) return { success: false, error: "Base URL 未填写" };
 
-    try {
-      const headers: Record<string, string> = {
-        "Content-Type": "application/json",
-      };
-      if (provider.apiKey) {
-        headers["Authorization"] = `Bearer ${provider.apiKey}`;
-      }
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    if (provider.apiKey) {
+      headers["Authorization"] = `Bearer ${provider.apiKey}`;
+    }
 
-      const response = await fetch(`${provider.baseUrl}/models`, {
+    const template = PROVIDER_TEMPLATES.find((t) => t.id === providerId);
+
+    // Providers with preset models: verify via chat completions directly (skip /models)
+    if (template?.defaultModels) {
+      const result = await verifyViaChat(provider, headers, template.defaultModels);
+      if (result.success) updateProvider(providerId, { enabled: true });
+      return result;
+    }
+
+    // Standard providers: try GET /models
+    try {
+      const response = await apiFetch(`${provider.baseUrl}/models`, {
         method: "GET",
         headers,
         signal: AbortSignal.timeout(10000),
       });
 
-      if (!response.ok) {
-        const text = await response.text();
-        return { success: false, error: `HTTP ${response.status}: ${text.slice(0, 200)}` };
+      if (response.ok) {
+        const data = await response.json();
+        const rawModels = data.data || data.models || [];
+        const modelList: AIModel[] = rawModels
+          .filter((m: any) => {
+            const id = m.id || m.modelId || m.name || "";
+            return !id.includes("embedding") && !id.includes("tts");
+          })
+          .map((m: any) => {
+            const id = m.id || m.modelId || m.name || "";
+            return {
+              id,
+              name: m.name || m.id || id,
+              enabled: true,
+              contextWindow: estimateContextWindow(id),
+            };
+          });
+        updateProvider(providerId, { enabled: true });
+        return { success: true, models: modelList };
       }
 
-      const data = await response.json();
-      const rawModels = data.data || data.models || [];
+      // /models failed — try chat verification as fallback
+      const result = await verifyViaChat(provider, headers);
+      if (result.success) updateProvider(providerId, { enabled: true });
+      return result;
+    } catch (err) {
+      const result = await verifyViaChat(provider, headers);
+      if (result.success) updateProvider(providerId, { enabled: true });
+      return result;
+    }
+  }
 
-      // Extract model list from various API response formats
-      const modelList: AIModel[] = rawModels
-        .filter((m: any) => {
-          const id = m.id || m.modelId || m.name || "";
-          return !id.includes("embedding") && !id.includes("tts");
-        })
-        .map((m: any) => {
-          const id = m.id || m.modelId || m.name || "";
-          return {
-            id,
-            name: m.name || m.id || id,
-            enabled: true,
-            contextWindow: estimateContextWindow(id),
-          };
-        });
+  async function verifyViaChat(provider: ModelProvider, headers: Record<string, string>, defaultModels?: AIModel[]): Promise<{ success: boolean; error?: string; models?: AIModel[] }> {
+    try {
+      const testModel = provider.models[0]?.id || defaultModels?.[0]?.id || "default";
+      const resp = await apiFetch(`${provider.baseUrl}/chat/completions`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          model: testModel,
+          messages: [{ role: "user", content: "hi" }],
+          max_tokens: 1,
+        }),
+        signal: AbortSignal.timeout(15000),
+      });
 
-      // Auto-enable the provider on successful connection
-      updateProvider(providerId, { enabled: true });
+      if (resp.ok) {
+        const models = defaultModels || provider.models;
+        return { success: true, models };
+      }
 
-      return { success: true, models: modelList };
+      const text = await resp.text();
+      return { success: false, error: `HTTP ${resp.status}: ${text.slice(0, 200)}` };
     } catch (err) {
       return { success: false, error: err instanceof Error ? err.message : "连接失败" };
     }

@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npm install *)",
+      "Bash(cargo add *)",
+      "Bash(taskkill //F //IM nightcat.exe)",
+      "Bash(taskkill //F //IM node.exe)"
+    ]
+  }
+}
