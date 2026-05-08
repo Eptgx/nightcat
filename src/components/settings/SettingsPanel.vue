@@ -13,7 +13,7 @@ const ui = useUIStore();
 const validation = useValidationStore();
 const promptStore = usePromptStore();
 
-type SettingsTab = "layer1" | "layer2" | "system-prompts" | "user-prompts" | "theme" | "data";
+type SettingsTab = "layer1" | "layer2" | "system-prompts" | "user-prompts" | "writing-templates" | "theme" | "data";
 
 const activeTab = ref<SettingsTab>("layer1");
 
@@ -49,6 +49,12 @@ const menuSections = [
   {
     label: "提示词管理",
     items: [
+      {
+        id: "writing-templates" as SettingsTab,
+        icon: "📜",
+        title: "管理提示词",
+        desc: "黄金开篇 & 正文写作模板默认值",
+      },
       {
         id: "system-prompts" as SettingsTab,
         icon: "🤖",
@@ -520,6 +526,84 @@ const userPrompts = computed(() => promptStore.getByType("user"));
                 />
                 <p class="preview-text">举头望明月，低头思故乡。</p>
               </div>
+            </div>
+
+            <!-- ===== 管理提示词 ===== -->
+            <div v-show="activeTab === 'writing-templates'" class="settings-panel">
+              <div class="panel-header">
+                <h2>📜 管理提示词</h2>
+                <p class="panel-desc">设置两套写作模板的变量默认值，修改后自动保存。写作模式中将使用这些默认值。</p>
+              </div>
+
+              <!-- 黄金开篇模板 -->
+              <div class="template-card"
+                :style="{ background: ui.currentTheme.glass.card, border: `1px solid ${ui.currentTheme.colors.borderGlass}` }">
+                <div class="template-card-header">
+                  <span class="template-card-title">🔥 黄金开篇模板</span>
+                  <span class="template-card-badge">第一章使用</span>
+                </div>
+                <div class="template-card-body">
+                  <div class="template-field">
+                    <label class="template-label">小说类型 <span class="required-star">*</span></label>
+                    <p class="template-hint">如：末世、玄幻、都市、修仙等（写作模式中必填）</p>
+                    <input
+                      v-model="ui.templateDefaults.goldenNovelType"
+                      placeholder="例如：末世"
+                      class="template-input"
+                      :style="{ color: ui.currentTheme.colors.text }"
+                    />
+                  </div>
+                  <div class="template-field">
+                    <label class="template-label">写作风格</label>
+                    <textarea
+                      v-model="ui.templateDefaults.goldenWritingStyle"
+                      rows="4"
+                      class="template-textarea"
+                      :style="{ color: ui.currentTheme.colors.text }"
+                    />
+                  </div>
+                  <div class="template-field">
+                    <label class="template-label">章节标题 + 字数约束</label>
+                    <textarea
+                      v-model="ui.templateDefaults.goldenTitleWord"
+                      rows="3"
+                      class="template-textarea"
+                      :style="{ color: ui.currentTheme.colors.text }"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <!-- 正文写作模板 -->
+              <div class="template-card" style="margin-top: 16px;"
+                :style="{ background: ui.currentTheme.glass.card, border: `1px solid ${ui.currentTheme.colors.borderGlass}` }">
+                <div class="template-card-header">
+                  <span class="template-card-title">📖 正文写作模板</span>
+                  <span class="template-card-badge">第二章起使用</span>
+                </div>
+                <div class="template-card-body">
+                  <div class="template-field">
+                    <label class="template-label">写作风格</label>
+                    <textarea
+                      v-model="ui.templateDefaults.bodyWritingStyle"
+                      rows="4"
+                      class="template-textarea"
+                      :style="{ color: ui.currentTheme.colors.text }"
+                    />
+                  </div>
+                  <div class="template-field">
+                    <label class="template-label">章节标题 + 字数约束</label>
+                    <textarea
+                      v-model="ui.templateDefaults.bodyTitleWord"
+                      rows="3"
+                      class="template-textarea"
+                      :style="{ color: ui.currentTheme.colors.text }"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <p class="template-footnote">💡 提示词模板中的标点符号规则和记忆链逻辑为固定内容，不可修改。</p>
             </div>
 
             <!-- ===== System Prompts ===== -->
@@ -1376,6 +1460,103 @@ const userPrompts = computed(() => promptStore.getByType("user"));
 
 .color-reset-btn:hover {
   background: rgba(255, 255, 255, 0.08);
+}
+
+/* === 管理提示词样式 === */
+.template-card {
+  border-radius: 14px;
+  overflow: hidden;
+}
+
+.template-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 20px;
+  background: rgba(0, 0, 0, 0.15);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.template-card-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.template-card-badge {
+  font-size: 10px;
+  padding: 2px 10px;
+  border-radius: 20px;
+  background: rgba(196, 92, 72, 0.15);
+  color: rgba(196, 92, 72, 0.8);
+  font-weight: 600;
+}
+
+.template-card-body {
+  padding: 16px 20px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.template-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.template-label {
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0.7;
+}
+
+.required-star {
+  color: rgba(196, 92, 72, 0.8);
+}
+
+.template-hint {
+  font-size: 11px;
+  opacity: 0.4;
+  margin: 0;
+}
+
+.template-input {
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(0, 0, 0, 0.2);
+  outline: none;
+  font-size: 13px;
+  font-family: inherit;
+  transition: border-color 0.15s;
+}
+
+.template-input:focus {
+  border-color: rgba(196, 92, 72, 0.4);
+}
+
+.template-textarea {
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(0, 0, 0, 0.2);
+  outline: none;
+  font-size: 13px;
+  font-family: inherit;
+  resize: vertical;
+  line-height: 1.5;
+  transition: border-color 0.15s;
+}
+
+.template-textarea:focus {
+  border-color: rgba(196, 92, 72, 0.4);
+}
+
+.template-footnote {
+  margin-top: 12px;
+  font-size: 12px;
+  opacity: 0.45;
+  line-height: 1.5;
 }
 
 </style>

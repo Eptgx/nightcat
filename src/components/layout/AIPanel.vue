@@ -7,6 +7,11 @@ import { useEditorStore } from "../../stores/editor";
 import { useModelRouter } from "../../stores/modelRouter";
 import { TASK_DEFINITIONS } from "../../types/model";
 import ConfirmDialog from "../common/ConfirmDialog.vue";
+import {
+  buildGoldenOpeningPrompt,
+  buildBodyWritingPrompt,
+  getMemoryPrefix,
+} from "../../api/ai/writing-templates";
 
 const ui = useUIStore();
 const chat = useChatStore();
@@ -15,9 +20,33 @@ const editorStore = useEditorStore();
 
 const panelMode = ref<"chat" | "writing">("chat");
 const chatInput = ref("");
-const writingPrompt = ref("");
 const messagesContainer = ref<HTMLElement | null>(null);
 const showSettings = ref(false);
+
+// ─── 创作模式状态 ──────────────────────────────────
+const chapterNumber = computed(() => editorStore.currentChapter?.number ?? 1);
+const isFirstChapter = computed(() => chapterNumber.value === 1);
+
+// 变量输入框（从 ui store 读取默认值，允许当前会话修改）
+const localNovelType = ref(ui.templateDefaults.goldenNovelType);
+const localWritingStyle = ref(ui.templateDefaults.goldenWritingStyle);
+const localTitleWord = ref(ui.templateDefaults.goldenTitleWord);
+const localBodyWritingStyle = ref(ui.templateDefaults.bodyWritingStyle);
+const localBodyTitleWord = ref(ui.templateDefaults.bodyTitleWord);
+
+// 当前章节记忆前缀预览
+const memoryPrefixPreview = computed(() => {
+  if (isFirstChapter.value) return "";
+  return getMemoryPrefix(chapterNumber.value);
+});
+
+// 创作按钮是否可用（第一章需要填写小说类型）
+const canCreate = computed(() => {
+  if (isFirstChapter.value) {
+    return localNovelType.value.trim().length > 0;
+  }
+  return true;
+});
 
 // 会话管理
 const showSessionList = ref(false);
@@ -151,9 +180,26 @@ function closeSettings() {
   ui.closeAISettings();
 }
 
-function startWriting(mode: "writing" | "polish") {
-  if (!writingPrompt.value.trim() || aiWriting.sidebarIsStreaming) return;
-  aiWriting.sidebarWrite(mode, writingPrompt.value);
+/** 创作：根据当前章节组装完整提示词并发送 */
+async function handleCreate() {
+  if (aiWriting.sidebarIsStreaming) return;
+  if (isFirstChapter.value && !localNovelType.value.trim()) return;
+
+  let fullPrompt: string;
+  if (isFirstChapter.value) {
+    fullPrompt = buildGoldenOpeningPrompt({
+      novelType: localNovelType.value.trim(),
+      writingStyle: localWritingStyle.value.trim(),
+      titleWord: localTitleWord.value.trim(),
+    });
+  } else {
+    fullPrompt = buildBodyWritingPrompt(chapterNumber.value, {
+      writingStyle: localBodyWritingStyle.value.trim(),
+      titleWord: localBodyTitleWord.value.trim(),
+    });
+  }
+
+  await aiWriting.sidebarCreate(fullPrompt);
 }
 
 function insertWritingResult() {
@@ -162,7 +208,6 @@ function insertWritingResult() {
 }
 
 function clearWritingResult() {
-  writingPrompt.value = "";
   aiWriting.sidebarClear();
 }
 
@@ -378,31 +423,93 @@ function renderMarkdown(text: string): string {
         class="writing-chapter-bar"
         :style="{ background: ui.currentTheme.glass.card, border: `1px solid ${ui.currentTheme.colors.borderGlass}` }"
       >
-        <span class="writing-chapter-label">✍️ 写作模式</span>
+        <span class="writing-chapter-label">✍️ 写作模式 · {{ isFirstChapter ? '黄金开篇' : '正文创作' }}</span>
         <span class="writing-chapter-info">{{ currentChapterInfo || '当前无章节' }}</span>
       </div>
-      <textarea
-        v-model="writingPrompt"
-        class="writing-textarea"
-        placeholder="描述你想写的内容..."
-        rows="3"
-        :style="{ color: ui.currentTheme.colors.text }"
-        :disabled="aiWriting.sidebarIsStreaming"
-      />
+
+      <!-- 第一章：黄金开篇变量输入 -->
+      <template v-if="isFirstChapter">
+        <div class="template-field-group">
+          <label class="template-field-label">小说类型 <span class="required-star">*</span></label>
+          <input
+            v-model="localNovelType"
+            class="writing-field-input"
+            placeholder="例如：末世、玄幻、都市、修仙等"
+            :style="{ color: ui.currentTheme.colors.text, borderColor: ui.currentTheme.colors.borderGlass }"
+            :disabled="aiWriting.sidebarIsStreaming"
+          />
+        </div>
+        <div class="template-field-group">
+          <label class="template-field-label">写作风格</label>
+          <textarea
+            v-model="localWritingStyle"
+            class="writing-field-textarea"
+            rows="3"
+            :style="{ color: ui.currentTheme.colors.text, borderColor: ui.currentTheme.colors.borderGlass }"
+            :disabled="aiWriting.sidebarIsStreaming"
+          />
+        </div>
+        <div class="template-field-group">
+          <label class="template-field-label">章节标题 + 字数约束</label>
+          <textarea
+            v-model="localTitleWord"
+            class="writing-field-textarea"
+            rows="2"
+            :style="{ color: ui.currentTheme.colors.text, borderColor: ui.currentTheme.colors.borderGlass }"
+            :disabled="aiWriting.sidebarIsStreaming"
+          />
+        </div>
+      </template>
+
+      <!-- 第二章起：正文写作变量输入 -->
+      <template v-else>
+        <!-- 记忆前缀预览 -->
+        <div
+          class="memory-preview-box"
+          :style="{
+            background: ui.currentTheme.glass.card,
+            border: `1px solid ${ui.currentTheme.colors.borderGlass}`,
+          }"
+        >
+          <span class="memory-preview-label">📌 当前章节记忆前缀预览</span>
+          <p class="memory-preview-text">{{ memoryPrefixPreview }}</p>
+        </div>
+        <div class="template-field-group">
+          <label class="template-field-label">写作风格</label>
+          <textarea
+            v-model="localBodyWritingStyle"
+            class="writing-field-textarea"
+            rows="3"
+            :style="{ color: ui.currentTheme.colors.text, borderColor: ui.currentTheme.colors.borderGlass }"
+            :disabled="aiWriting.sidebarIsStreaming"
+          />
+        </div>
+        <div class="template-field-group">
+          <label class="template-field-label">章节标题 + 字数约束</label>
+          <textarea
+            v-model="localBodyTitleWord"
+            class="writing-field-textarea"
+            rows="2"
+            :style="{ color: ui.currentTheme.colors.text, borderColor: ui.currentTheme.colors.borderGlass }"
+            :disabled="aiWriting.sidebarIsStreaming"
+          />
+        </div>
+      </template>
+
+      <!-- 创作按钮 -->
       <div class="writing-actions">
         <button
-          class="writing-action-btn"
-          :style="{ border: `1px solid ${ui.currentTheme.colors.borderGlass}` }"
-          @click="startWriting('writing')"
-          :disabled="!writingPrompt.trim() || aiWriting.sidebarIsStreaming"
-        >✍️ 续写</button>
-        <button
-          class="writing-action-btn"
-          :style="{ border: `1px solid ${ui.currentTheme.colors.borderGlass}` }"
-          @click="startWriting('polish')"
-          :disabled="!writingPrompt.trim() || aiWriting.sidebarIsStreaming"
-        >✨ 润色</button>
+          class="writing-action-btn create-btn"
+          :style="{
+            border: `1px solid ${ui.currentTheme.colors.borderGlass}`,
+            background: canCreate ? 'rgba(196,92,72,0.2)' : 'rgba(196,92,72,0.08)',
+          }"
+          @click="handleCreate"
+          :disabled="!canCreate || aiWriting.sidebarIsStreaming"
+        >✍️ 创作</button>
       </div>
+
+      <!-- 生成结果 -->
       <div v-if="aiWriting.sidebarIsStreaming" class="writing-result">
         <div class="section-label">─── 生成结果 ───</div>
         <div v-if="aiWriting.sidebarStreamingContent" class="writing-preview" v-html="renderMarkdown(aiWriting.sidebarStreamingContent)" />
@@ -459,9 +566,10 @@ function renderMarkdown(text: string): string {
     <!-- Writing mode footer -->
     <div v-if="panelMode === 'writing'" class="ai-panel-footer" :style="{ borderTop: `1px solid ${ui.currentTheme.colors.border}` }">
       <div class="writing-footer-status">
-        <span v-if="aiWriting.sidebarIsStreaming" class="streaming-cursor">▍ 正在生成...</span>
-        <span v-else-if="aiWriting.sidebarStreamingContent" class="writing-footer-ready">✅ 内容已生成</span>
-        <span v-else class="writing-footer-idle">输入提示词开始写作</span>
+        <span v-if="aiWriting.sidebarIsStreaming" class="streaming-cursor">▍ 正在创作...</span>
+        <span v-else-if="aiWriting.sidebarStreamingContent" class="writing-footer-ready">✅ 内容已生成，可插入正文</span>
+        <span v-else-if="isFirstChapter && !localNovelType.trim()" class="writing-footer-idle">请填写小说类型后开始创作</span>
+        <span v-else class="writing-footer-idle">修改变量后点击「创作」</span>
       </div>
     </div>
   </aside>
@@ -1963,6 +2071,103 @@ function renderMarkdown(text: string): string {
 }
 
 .writing-tool-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+/* ─── 创作模式变量输入样式 ───── */
+.template-field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.template-field-label {
+  font-size: 11px;
+  font-weight: 600;
+  opacity: 0.6;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.required-star {
+  color: rgba(196, 92, 72, 0.8);
+}
+
+.writing-field-input {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(0, 0, 0, 0.2);
+  outline: none;
+  font-size: 12px;
+  font-family: inherit;
+  line-height: 1.4;
+  box-sizing: border-box;
+  flex-shrink: 0;
+}
+
+.writing-field-input:focus {
+  border-color: rgba(196, 92, 72, 0.4);
+}
+
+.writing-field-input:disabled {
+  opacity: 0.5;
+}
+
+.writing-field-textarea {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(0, 0, 0, 0.2);
+  outline: none;
+  font-size: 12px;
+  font-family: inherit;
+  resize: vertical;
+  line-height: 1.4;
+  box-sizing: border-box;
+  flex-shrink: 0;
+  min-height: 48px;
+}
+
+.writing-field-textarea:focus {
+  border-color: rgba(196, 92, 72, 0.4);
+}
+
+.writing-field-textarea:disabled {
+  opacity: 0.5;
+}
+
+.memory-preview-box {
+  border-radius: 10px;
+  padding: 10px 12px;
+  flex-shrink: 0;
+}
+
+.memory-preview-label {
+  font-size: 11px;
+  font-weight: 600;
+  opacity: 0.7;
+}
+
+.memory-preview-text {
+  font-size: 11px;
+  line-height: 1.5;
+  opacity: 0.65;
+  margin: 4px 0 0;
+  word-break: break-word;
+}
+
+.create-btn {
+  font-weight: 600;
+  letter-spacing: 0.5px;
+}
+
+.create-btn:disabled {
   opacity: 0.35;
   cursor: not-allowed;
 }

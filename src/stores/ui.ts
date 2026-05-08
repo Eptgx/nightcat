@@ -1,14 +1,34 @@
 import { defineStore } from "pinia";
 import { ref, computed, watch } from "vue";
 import { PRESET_THEMES, type ThemeConfig } from "../themes";
+import {
+  DEFAULT_GOLDEN_WRITING_STYLE,
+  DEFAULT_GOLDEN_TITLE_WORD,
+  DEFAULT_BODY_WRITING_STYLE,
+  DEFAULT_BODY_TITLE_WORD,
+} from "../api/ai/writing-templates";
 
 const FONT_SIZE_KEY = "nightcat-font-size";
 const CUSTOM_COLORS_KEY = "nightcat-custom-colors";
 const AI_PANEL_WIDTH_KEY = "nightcat-ai-panel-width";
+const TEMPLATE_DEFAULTS_KEY = "nightcat-template-defaults";
 
 interface FontSizeSettings {
   editor: number;
   ui: number;
+}
+
+interface TemplateDefaults {
+  /** 黄金开篇 · 小说类型（无默认值，必填） */
+  goldenNovelType: string;
+  /** 黄金开篇 · 写作风格 */
+  goldenWritingStyle: string;
+  /** 黄金开篇 · 标题 + 字数约束 */
+  goldenTitleWord: string;
+  /** 正文写作 · 写作风格 */
+  bodyWritingStyle: string;
+  /** 正文写作 · 标题 + 字数约束 */
+  bodyTitleWord: string;
 }
 
 interface CustomColors {
@@ -34,6 +54,22 @@ function loadCustomColors(): CustomColors {
     /* ignore */
   }
   return { borderColor: null, lineColor: null };
+}
+
+function loadTemplateDefaults(): TemplateDefaults {
+  try {
+    const raw = localStorage.getItem(TEMPLATE_DEFAULTS_KEY);
+    if (raw) return JSON.parse(raw) as TemplateDefaults;
+  } catch {
+    /* ignore */
+  }
+  return {
+    goldenNovelType: "",
+    goldenWritingStyle: DEFAULT_GOLDEN_WRITING_STYLE,
+    goldenTitleWord: DEFAULT_GOLDEN_TITLE_WORD,
+    bodyWritingStyle: DEFAULT_BODY_WRITING_STYLE,
+    bodyTitleWord: DEFAULT_BODY_TITLE_WORD,
+  };
 }
 
 export const useUIStore = defineStore("ui", () => {
@@ -76,6 +112,17 @@ export const useUIStore = defineStore("ui", () => {
   watch(customColors, (val) => {
     localStorage.setItem(CUSTOM_COLORS_KEY, JSON.stringify(val));
   }, { deep: true });
+
+  // Template variable defaults
+  const templateDefaults = ref<TemplateDefaults>(loadTemplateDefaults());
+
+  watch(templateDefaults, (val) => {
+    localStorage.setItem(TEMPLATE_DEFAULTS_KEY, JSON.stringify(val));
+  }, { deep: true });
+
+  function updateTemplateDefaults(partial: Partial<TemplateDefaults>) {
+    templateDefaults.value = { ...templateDefaults.value, ...partial };
+  }
 
   function setCustomBorderColor(color: string | null) {
     customColors.value.borderColor = color;
@@ -170,6 +217,8 @@ export const useUIStore = defineStore("ui", () => {
     settingsPanelOpen,
     fontSize,
     customColors,
+    templateDefaults,
+    updateTemplateDefaults,
     toggleTheme,
     setTheme,
     toggleSideNav,

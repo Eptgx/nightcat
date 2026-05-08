@@ -14,6 +14,13 @@ import { useEditorStore } from "./editor";
 import { useMemoryStore } from "./memory";
 import { useChatStore } from "./chat";
 
+/** 创作模式使用的极简系统提示词 */
+const CREATE_SYSTEM_PROMPT = `你是一位专业的小说创作助手。请根据用户的创作指令直接输出正文内容。
+要求：
+- 严格遵守用户提出的写作风格和格式要求
+- 不使用 Markdown 格式
+- 直接输出正文内容，不要添加额外说明`;
+
 export type AIWriterMode = "idle" | "writing" | "polish" | "outline" | "review";
 
 function escapeHtml(text: string): string {
@@ -486,6 +493,69 @@ export const useAIWritingStore = defineStore("aiWriting", () => {
     }
   }
 
+  /**
+   * 创作模式：使用完整的模板提示词直接创作
+   * 与 sidebarWrite 不同，此方法使用极简系统提示词 + 已经组装好的完整创作指令
+   */
+  async function sidebarCreate(fullPrompt: string) {
+    if (!fullPrompt.trim() || sidebarIsStreaming.value) return;
+
+    const router = useModelRouter();
+    const aiStore = useAIStore();
+    const resolved = router.resolve("writing");
+    if (!resolved) {
+      sidebarError.value = "未配置可用模型，请先在模型管理中配置并启用模型";
+      return;
+    }
+    const provider = aiStore.getProvider(resolved.providerId);
+    if (!provider) {
+      sidebarError.value = "服务商不可用";
+      return;
+    }
+
+    sidebarError.value = null;
+    sidebarIsStreaming.value = true;
+    sidebarStreamingContent.value = "";
+
+    // 注入上下文管理数据（与 sidebarWrite 保持一致）
+    const chatStore = useChatStore();
+    const contextStr = chatStore.assembleChatContextString();
+
+    const msgs: ChatMessage[] = [{ role: "system", content: CREATE_SYSTEM_PROMPT }];
+    if (contextStr) {
+      msgs.push({ role: "system", content: contextStr });
+    }
+    msgs.push({ role: "user", content: fullPrompt });
+
+    let accumulated = "";
+    try {
+      const { stream, abort } = sendChatStream({
+        model: resolved.modelId,
+        baseUrl: provider.baseUrl,
+        apiKey: provider.apiKey,
+        messages: msgs,
+        temperature: 0.75,
+        maxTokens: 4096,
+      });
+      sidebarAbort = abort;
+
+      for await (const chunk of stream) {
+        if (chunk.done) break;
+        accumulated += chunk.content;
+        sidebarStreamingContent.value = accumulated;
+      }
+
+      router.recordUsage("writing", resolved.providerId, resolved.modelId, Math.ceil(accumulated.length * 0.4));
+    } catch (err: any) {
+      if (err.name !== "AbortError") {
+        sidebarError.value = err.message || "创作请求失败";
+      }
+    } finally {
+      sidebarIsStreaming.value = false;
+      sidebarAbort = null;
+    }
+  }
+
   function sidebarInsertContent(editor: any) {
     if (!sidebarStreamingContent.value || !editor) return;
 
@@ -702,6 +772,7 @@ export const useAIWritingStore = defineStore("aiWriting", () => {
     sidebarToolResult,
     sidebarIsLoadingTool,
     sidebarWrite,
+    sidebarCreate,
     sidebarInsertContent,
     sidebarStop,
     sidebarGenerateOutline,

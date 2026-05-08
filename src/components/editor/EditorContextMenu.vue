@@ -52,14 +52,7 @@ onUnmounted(() => {
           @click="emit('select', 'writing')"
         >
           <span class="ctx-icon">✍️</span>
-          <span class="ctx-label">续写</span>
-        </button>
-        <button
-          class="ctx-item"
-          @click="emit('select', 'polish')"
-        >
-          <span class="ctx-icon">✨</span>
-          <span class="ctx-label">润色</span>
+          <span class="ctx-label">创作</span>
         </button>
       </div>
     </Transition>

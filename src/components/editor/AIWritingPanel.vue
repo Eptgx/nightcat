@@ -108,7 +108,7 @@ const POLISH_PRESETS = [
         <!-- Header -->
         <div class="aiwp-header">
           <span class="aiwp-mode">
-            {{ mode === "polish" ? "✨ 润色" : "✍️ 续写" }}
+            {{ mode === "polish" ? "✨ 润色" : "✍️ 创作" }}
           </span>
           <button class="aiwp-close" @click="handleClose">✕</button>
         </div>
@@ -128,7 +128,7 @@ const POLISH_PRESETS = [
           ref="inputRef"
           v-model="localPrompt"
           class="aiwp-input"
-          :placeholder="mode === 'polish' ? '输入润色要求...' : '输入续写要求...'"
+          :placeholder="mode === 'polish' ? '输入润色要求...' : '输入创作要求...'"
           rows="2"
           :style="{ color: ui.currentTheme.colors.text }"
           :disabled="aw.isStreaming"
