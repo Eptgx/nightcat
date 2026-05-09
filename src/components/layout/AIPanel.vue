@@ -29,6 +29,7 @@ const isFirstChapter = computed(() => chapterNumber.value === 1);
 
 // 变量输入框（从 ui store 读取默认值，允许当前会话修改）
 const localNovelType = ref(ui.templateDefaults.goldenNovelType);
+const localInspiration = ref(ui.templateDefaults.goldenInspiration);
 const localWritingStyle = ref(ui.templateDefaults.goldenWritingStyle);
 const localTitleWord = ref(ui.templateDefaults.goldenTitleWord);
 const localBodyWritingStyle = ref(ui.templateDefaults.bodyWritingStyle);
@@ -189,6 +190,7 @@ async function handleCreate() {
   if (isFirstChapter.value) {
     fullPrompt = buildGoldenOpeningPrompt({
       novelType: localNovelType.value.trim(),
+      inspiration: localInspiration.value.trim(),
       writingStyle: localWritingStyle.value.trim(),
       titleWord: localTitleWord.value.trim(),
     });
@@ -209,6 +211,29 @@ function insertWritingResult() {
 
 function clearWritingResult() {
   aiWriting.sidebarClear();
+}
+
+// ─── 工作区沙盒 ──────────────────────────────────
+async function selectWorkspaceFolder() {
+  try {
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const selected = await open({ directory: true, multiple: false, title: "选择工作区文件夹" });
+    if (selected) {
+      ui.setWorkspacePath(selected as string);
+    }
+  } catch {
+    // 浏览器模式不支持
+  }
+}
+
+async function openWorkspaceFolder() {
+  if (!ui.workspacePath) return;
+  try {
+    const { openPath } = await import("@tauri-apps/plugin-opener");
+    openPath(ui.workspacePath);
+  } catch {
+    // 浏览器模式不支持
+  }
 }
 
 const currentChapterInfo = computed(() => {
@@ -270,6 +295,7 @@ function renderMarkdown(text: string): string {
           >✍️ 写作</button>
         </div>
         <button class="gear-btn" title="AI 设置" @click="openSettings">⚙️</button>
+        <button class="gear-btn" :title="ui.workspacePath ? '工作区：' + ui.workspacePath : '选择工作区文件夹'" @click="ui.toggleWorkspaceDrawer()">📁</button>
       </div>
       <div class="header-right">
         <button
@@ -292,6 +318,32 @@ function renderMarkdown(text: string): string {
           class="header-btn" title="清空结果" @click="clearWritingResult()"
         >🗑️</button>
         <button class="close-btn" @click="ui.toggleAIPanel()">✕</button>
+      </div>
+    </div>
+
+    <!-- 工作区沙盒抽屉 -->
+    <div v-show="ui.showWorkspaceDrawer" class="workspace-drawer" :style="{
+      borderBottom: `1px solid ${ui.currentTheme.colors.border}`,
+      background: ui.currentTheme.glass.card,
+    }">
+      <div class="workspace-drawer-content">
+        <template v-if="ui.workspacePath">
+          <div class="workspace-path" :title="ui.workspacePath">
+            <span class="workspace-path-text">{{ ui.workspacePath }}</span>
+          </div>
+          <div class="workspace-actions">
+            <button class="workspace-btn" @click="openWorkspaceFolder()" title="在文件管理器中打开">📂 打开</button>
+            <button class="workspace-btn" @click="selectWorkspaceFolder()" title="更换文件夹">🔄 更换</button>
+            <button class="workspace-btn workspace-btn-danger" @click="ui.clearWorkspace()" title="断开工作区">⛔ 断开</button>
+          </div>
+        </template>
+        <template v-else>
+          <div class="workspace-empty">
+            <p>未选择工作区</p>
+            <p class="workspace-hint">选择一个本地文件夹作为 AI 的工作区，AI 可读取和修改其中的文件</p>
+            <button class="workspace-btn workspace-btn-primary" @click="selectWorkspaceFolder()">📁 选择文件夹</button>
+          </div>
+        </template>
       </div>
     </div>
 
@@ -414,6 +466,9 @@ function renderMarkdown(text: string): string {
         }">
           ❌ {{ chat.error }}
         </div>
+        <div v-if="chat.toolStatus" class="tool-status-bar">
+          {{ chat.toolStatus }}
+        </div>
       </div>
     </div>
 
@@ -459,6 +514,17 @@ function renderMarkdown(text: string): string {
             :disabled="aiWriting.sidebarIsStreaming"
           />
         </div>
+        <div class="template-field-group">
+          <label class="template-field-label">灵感创意 <span class="field-hint">（可选，写下你的故事想法）</span></label>
+          <textarea
+            v-model="localInspiration"
+            class="writing-field-textarea"
+            rows="3"
+            placeholder="例如：主角是一个被家族抛弃的废柴，意外获得远古传承..."
+            :style="{ color: ui.currentTheme.colors.text, borderColor: ui.currentTheme.colors.borderGlass }"
+            :disabled="aiWriting.sidebarIsStreaming"
+          />
+        </div>
       </template>
 
       <!-- 第二章起：正文写作变量输入 -->
@@ -499,6 +565,7 @@ function renderMarkdown(text: string): string {
       <!-- 创作按钮 -->
       <div class="writing-actions">
         <button
+          v-if="!aiWriting.sidebarIsStreaming"
           class="writing-action-btn create-btn"
           :style="{
             border: `1px solid ${ui.currentTheme.colors.borderGlass}`,
@@ -507,6 +574,18 @@ function renderMarkdown(text: string): string {
           @click="handleCreate"
           :disabled="!canCreate || aiWriting.sidebarIsStreaming"
         >✍️ 创作</button>
+        <button
+          v-else
+          class="writing-action-btn stop-btn"
+          :style="{
+            border: `1px solid ${ui.currentTheme.colors.borderGlass}`,
+          }"
+          @click="aiWriting.sidebarStop()"
+        >⏹ 停止</button>
+      </div>
+
+      <div v-if="aiWriting.sidebarToolStatus" class="tool-status-bar">
+        {{ aiWriting.sidebarToolStatus }}
       </div>
 
       <!-- 生成结果 -->
@@ -965,9 +1044,103 @@ function renderMarkdown(text: string): string {
   background: rgba(255, 255, 255, 0.08);
 }
 
+/* ─── 工作区沙盒抽屉 ──────────────────── */
+.workspace-drawer {
+  padding: 10px 14px;
+  flex-shrink: 0;
+}
+
+.workspace-drawer-content {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.workspace-path {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  opacity: 0.7;
+  overflow: hidden;
+}
+
+.workspace-path-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.workspace-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: center;
+  text-align: center;
+  font-size: 12px;
+  opacity: 0.7;
+}
+
+.workspace-hint {
+  font-size: 11px;
+  opacity: 0.5;
+  margin: 0;
+}
+
+.workspace-btn {
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.05);
+  color: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.2s;
+  white-space: nowrap;
+}
+
+.workspace-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.workspace-btn-danger:hover {
+  background: rgba(196, 72, 72, 0.2);
+  border-color: rgba(196, 72, 72, 0.3);
+}
+
+.workspace-btn-primary {
+  background: rgba(196, 92, 72, 0.2);
+  border-color: rgba(196, 92, 72, 0.3);
+  font-weight: 600;
+}
+
+.workspace-btn-primary:hover {
+  background: rgba(196, 92, 72, 0.35) !important;
+}
+
+.tool-status-bar {
+  padding: 6px 12px;
+  font-size: 11px;
+  opacity: 0.7;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  animation: pulse-status 1.5s ease-in-out infinite;
+}
+
+@keyframes pulse-status {
+  0%, 100% { opacity: 0.5; }
+  50% { opacity: 0.85; }
+}
+
 .header-btn {
-  width: 24px;
-  height: 24px;
   border-radius: 6px;
   border: none;
   background: transparent;
@@ -2096,6 +2269,12 @@ function renderMarkdown(text: string): string {
   color: rgba(196, 92, 72, 0.8);
 }
 
+.field-hint {
+  font-size: 11px;
+  opacity: 0.5;
+  font-weight: 400;
+}
+
 .writing-field-input {
   width: 100%;
   padding: 8px 10px;
@@ -2170,6 +2349,16 @@ function renderMarkdown(text: string): string {
 .create-btn:disabled {
   opacity: 0.35;
   cursor: not-allowed;
+}
+
+.stop-btn {
+  font-weight: 600;
+  letter-spacing: 0.5px;
+  background: rgba(196, 72, 72, 0.15) !important;
+}
+
+.stop-btn:hover {
+  background: rgba(196, 72, 72, 0.3) !important;
 }
 
 .writing-loading {

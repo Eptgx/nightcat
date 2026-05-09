@@ -1,6 +1,7 @@
 import { defineStore } from "pinia";
 import { ref, computed } from "vue";
-import { sendChatStream, type ChatMessage } from "../api/ai/client";
+import { sendChatStream, type ChatMessage, type ToolCall } from "../api/ai/client";
+import { getWorkspaceTools, executeToolCall } from "../api/ai/workspace-tools";
 import { useAIStore } from "./ai";
 import { useModelRouter } from "./modelRouter";
 import { useEditorStore } from "./editor";
@@ -214,8 +215,10 @@ export const useChatStore = defineStore("chat", () => {
 
   const isStreaming = ref(false);
   const streamingContent = ref("");
+  const toolStatus = ref("");
   const error = ref<string | null>(null);
   let abortController: (() => void) | null = null;
+  let workspaceAborted = false;
 
   // Model selection
   const selectedProviderId = ref("");
@@ -908,38 +911,86 @@ export const useChatStore = defineStore("chat", () => {
       apiMessages.unshift({ role: "system", content: sessionSystemPrompt.value.trim() });
     }
 
+    // ─── 工作区沙盒工具 ────────────────────────
+    const { useUIStore } = await import("./ui");
+    const workspacePath = useUIStore().workspacePath;
+    const workspaceTools = workspacePath ? getWorkspaceTools() : undefined;
+
     try {
-      // 工具执行完毕后清除进度（开始流式回答前保留进度供用户查看）
-      // 进度会在下次 send 时清除，或用户主动清除
-      const { stream, abort } = sendChatStream({
-        model: selectedModelId.value,
-        baseUrl: provider.baseUrl,
-        apiKey: provider.apiKey,
-        messages: apiMessages,
-        temperature: sessionTemperature.value,
-        maxTokens: sessionMaxTokens.value,
-      });
-      abortController = abort;
-
       let fullContent = "";
-      for await (const chunk of stream) {
-        fullContent += chunk.content;
-        streamingContent.value = fullContent;
+      let currentMessages = [...apiMessages];
 
-        // Update the assistant message in real time
-        const idx = messages.value.findIndex((m) => m.id === assistantId);
-        if (idx >= 0) {
-          messages.value[idx] = { ...messages.value[idx], content: fullContent };
+      // 工具调用循环：最多 10 轮防止无限循环
+      for (let round = 0; round < 10; round++) {
+        if (workspaceAborted) break;
+
+        const { stream, abort } = sendChatStream({
+          model: selectedModelId.value,
+          baseUrl: provider.baseUrl,
+          apiKey: provider.apiKey,
+          messages: currentMessages,
+          temperature: sessionTemperature.value,
+          maxTokens: sessionMaxTokens.value,
+          tools: workspaceTools,
+        });
+        abortController = abort;
+
+        let roundContent = "";
+        let roundToolCalls: ToolCall[] = [];
+        let hasToolCalls = false;
+
+        for await (const chunk of stream) {
+          if (chunk.toolCalls && chunk.toolCalls.length > 0) {
+            roundToolCalls = chunk.toolCalls;
+            hasToolCalls = true;
+          }
+          if (chunk.content) {
+            roundContent += chunk.content;
+            streamingContent.value = fullContent + roundContent;
+
+            // 实时更新助手消息
+            const msgIdx = messages.value.findIndex((m) => m.id === assistantId);
+            if (msgIdx >= 0) {
+              messages.value[msgIdx] = { ...messages.value[msgIdx], content: fullContent + roundContent };
+            }
+          }
+          if (chunk.done) break;
         }
 
-        if (chunk.done) break;
+        fullContent += roundContent;
+
+        // 如果没有工具调用，本轮结束
+        if (!hasToolCalls || roundToolCalls.length === 0) break;
+
+        // 执行工具调用
+        toolStatus.value = `🔧 AI 正在调用工具...`;
+        const assistantToolMsg: ChatMessage = {
+          role: "assistant",
+          content: roundContent || null,
+          tool_calls: roundToolCalls,
+        };
+        currentMessages.push(assistantToolMsg);
+
+        for (const tc of roundToolCalls) {
+          toolStatus.value = `🔧 AI 正在${getToolLabel(tc.function.name)}...`;
+          const result = await executeToolCall(tc, { workspacePath });
+          currentMessages.push({
+            role: "tool",
+            tool_call_id: tc.id,
+            content: typeof result === "string" ? result : JSON.stringify(result),
+          });
+        }
+
+        toolStatus.value = "";
+        // 清除流式内容，下一轮重新流式输出
+        streamingContent.value = fullContent;
       }
 
-      // Final update
-      const idx = messages.value.findIndex((m) => m.id === assistantId);
-      if (idx >= 0) {
-        messages.value[idx] = {
-          ...messages.value[idx],
+      // 最终更新
+      const finalIdx = messages.value.findIndex((m) => m.id === assistantId);
+      if (finalIdx >= 0) {
+        messages.value[finalIdx] = {
+          ...messages.value[finalIdx],
           content: fullContent,
           timestamp: Date.now(),
         };
@@ -950,7 +1001,6 @@ export const useChatStore = defineStore("chat", () => {
       useModelRouter().recordUsage("conversation", selectedProviderId.value, selectedModelId.value, estimatedTokens);
     } catch (err: any) {
       if (err.name === "AbortError") {
-        // User cancelled
         const idx = messages.value.findIndex((m) => m.id === assistantId);
         if (idx >= 0) {
           messages.value[idx] = {
@@ -961,18 +1011,20 @@ export const useChatStore = defineStore("chat", () => {
         }
       } else {
         error.value = err.message || "请求失败";
-        // Remove the empty assistant message on error
         messages.value = messages.value.filter((m) => m.id !== assistantId);
       }
     } finally {
       isStreaming.value = false;
       streamingContent.value = "";
+      toolStatus.value = "";
+      workspaceAborted = false;
       abortController = null;
       syncAndPersist();
     }
   }
 
   function stop() {
+    workspaceAborted = true;
     if (abortController) {
       abortController();
       abortController = null;
@@ -992,10 +1044,22 @@ export const useChatStore = defineStore("chat", () => {
     syncAndPersist();
   }
 
+  // ─── 工具调用辅助 ────────────────────────────
+  function getToolLabel(name: string): string {
+    const labels: Record<string, string> = {
+      read_file: "读取文件",
+      write_file: "修改文件",
+      list_files: "浏览目录",
+      search_text: "搜索文件",
+    };
+    return labels[name] || name;
+  }
+
   return {
     messages,
     isStreaming,
     streamingContent,
+    toolStatus,
     error,
     selectedProviderId,
     selectedModelId,

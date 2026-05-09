@@ -544,6 +544,17 @@ const userPrompts = computed(() => promptStore.getByType("user"));
                 </div>
                 <div class="template-card-body">
                   <div class="template-field">
+                    <label class="template-label">灵感创意 <span class="field-hint">（可选）</span></label>
+                    <p class="template-hint">写下你的故事灵感或想法，写作模式中可随时修改</p>
+                    <textarea
+                      v-model="ui.templateDefaults.goldenInspiration"
+                      rows="3"
+                      class="template-textarea"
+                      :style="{ color: ui.currentTheme.colors.text }"
+                      placeholder="例如：主角是一个被家族抛弃的废柴，意外获得远古传承..."
+                    />
+                  </div>
+                  <div class="template-field">
                     <label class="template-label">小说类型 <span class="required-star">*</span></label>
                     <p class="template-hint">如：末世、玄幻、都市、修仙等（写作模式中必填）</p>
                     <input
@@ -1121,6 +1132,7 @@ const userPrompts = computed(() => promptStore.getByType("user"));
   margin: 0 0 8px;
   display: -webkit-box;
   -webkit-line-clamp: 3;
+  line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
@@ -1512,6 +1524,12 @@ const userPrompts = computed(() => promptStore.getByType("user"));
 
 .required-star {
   color: rgba(196, 92, 72, 0.8);
+}
+
+.field-hint {
+  font-size: 11px;
+  opacity: 0.5;
+  font-weight: 400;
 }
 
 .template-hint {

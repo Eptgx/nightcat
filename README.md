@@ -1,7 +1,7 @@
 # 夜猫 (NightCat) — AI 小说写作助手
 
 ![Tech Stack](https://img.shields.io/badge/Stack-Tauri%202%20%7C%20Vue%203%20%7C%20TypeScript-blue)
-![Version](https://img.shields.io/badge/Version-0.2.4--alpha-orange)
+![Version](https://img.shields.io/badge/Version-0.2.5--alpha-orange)
 
 **夜猫** 是一款基于 Tauri 2 构建的跨平台桌面小说写作工具，深度集成多种 AI 模型。核心解决 300 万字级别超长文本的记忆幻觉问题，通过五维记忆矩阵与阶梯式记忆压缩实现零遗忘、零矛盾的创作体验。
 
@@ -19,6 +19,8 @@
 - **流式输出**：实时显示 AI 生成内容
 - **任务绑定**：为不同写作任务指定不同的模型与备用模型
 - **智能体工具调用**：自然语言查询时间轴、因果图、伏笔等数据，可视化进度展示
+- **工作区沙盒**：AI 可读写指定本地文件夹中的文件（读取/修改/搜索/目录浏览），路径沙盒隔离
+- **AI Tool Calling**：对话和写作模式均支持 AI 自主调用文件工具，多轮交互
 - **双模式面板**：AI 助手侧栏支持对话/写作双模式切换，互不干扰
 - **多会话管理**：支持创建/切换/批量删除历史对话，数据持久化
 
@@ -180,6 +182,8 @@ nightcat/
 - [x] 三层校验系统（实时/后台/深度）
 - [x] 导入导出（Markdown 手稿/模板）
 - [x] AI 智能体工具调用
+- [x] 工作区沙盒（AI 读写本地文件夹）
+- [x] AI Tool Calling（对话/写作模式）
 - [x] 阶梯式记忆压缩（Batch/卷级）
 - [x] SQLite 主存储 + localStorage 降级备份
 - [x] 本地文件系统导出（Markdown/JSON）

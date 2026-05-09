@@ -89,6 +89,8 @@ export function getMemoryPrefix(chapterNum: number): string {
 export interface GoldenOpeningVars {
   /** 小说类型，如「末世」「玄幻」「都市」（必填） */
   novelType: string;
+  /** 用户灵感/创意（可选） */
+  inspiration: string;
   /** 写作风格 */
   writingStyle: string;
   /** 章节标题 + 字数约束 */
@@ -107,7 +109,10 @@ export interface BodyWritingVars {
  * 模板固定，仅变量部分由用户填写
  */
 export function buildGoldenOpeningPrompt(vars: GoldenOpeningVars): string {
-  return `根据下列小说灵感，创作${vars.novelType}类型小说的黄金开篇第一章，必须要符合各大网文平台同类型爆款小说的开篇风格，${vars.writingStyle} ${FIXED_PUNCTUATION_RULES} ${vars.titleWord}`;
+  const inspirationSection = vars.inspiration.trim()
+    ? `\n\n===== 用户灵感 =====\n${vars.inspiration.trim()}`
+    : '';
+  return `根据下列小说灵感，创作${vars.novelType}类型小说的黄金开篇第一章，必须要符合各大网文平台同类型爆款小说的开篇风格，${vars.writingStyle} ${FIXED_PUNCTUATION_RULES} ${vars.titleWord}${inspirationSection}`;
 }
 
 /**

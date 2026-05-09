@@ -1,13 +1,19 @@
 import { apiFetch } from "./fetch-wrapper";
 
 export interface ChatMessage {
-  role: "user" | "assistant" | "system";
-  content: string;
+  role: "user" | "assistant" | "system" | "tool";
+  content: string | null;
+  tool_calls?: ToolCall[];
+  tool_call_id?: string;
 }
 
 export interface StreamChunk {
   content: string;
   done: boolean;
+  /** 工具调用（仅在流结束时收集完成） */
+  toolCalls?: ToolCall[];
+  /** 工具执行状态（用于 UI 显示） */
+  toolStatus?: string;
 }
 
 export interface ChatRequest {
@@ -17,6 +23,32 @@ export interface ChatRequest {
   messages: ChatMessage[];
   temperature?: number;
   maxTokens?: number;
+  /** 工具定义（可选，传入后启用 Tool Calling） */
+  tools?: ToolDefinition[];
+}
+
+/** OpenAI 兼容的工具定义 */
+export interface ToolDefinition {
+  type: "function";
+  function: {
+    name: string;
+    description: string;
+    parameters: Record<string, any>;
+  };
+}
+
+/** 工具调用 */
+export interface ToolCall {
+  /** 工具调用 ID */
+  id: string;
+  /** 固定为 "function" */
+  type: "function";
+  /** 工具索引（用于流式合并） */
+  index: number;
+  function: {
+    name: string;
+    arguments: string;
+  };
 }
 
 /**
@@ -77,19 +109,24 @@ export function sendChatStream(req: ChatRequest): {
   const controller = new AbortController();
 
   const stream = (async function* () {
+    const body: Record<string, any> = {
+      model: req.model,
+      messages: req.messages,
+      stream: true,
+      temperature: req.temperature ?? 0.7,
+      max_tokens: req.maxTokens ?? 4096,
+    };
+    if (req.tools && req.tools.length > 0) {
+      body.tools = req.tools;
+    }
+
     const response = await apiFetch(`${req.baseUrl}/chat/completions`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         ...(req.apiKey ? { Authorization: `Bearer ${req.apiKey}` } : {}),
       },
-      body: JSON.stringify({
-        model: req.model,
-        messages: req.messages,
-        stream: true,
-        temperature: req.temperature ?? 0.7,
-        max_tokens: req.maxTokens ?? 4096,
-      }),
+      body: JSON.stringify(body),
       signal: controller.signal,
     });
 
@@ -107,6 +144,8 @@ export function sendChatStream(req: ChatRequest): {
 
     const decoder = new TextDecoder();
     let buffer = "";
+    // 用于累加流式工具调用（按 index 分组）
+    const toolCallMap = new Map<number, ToolCall>();
 
     try {
       while (true) {
@@ -123,18 +162,55 @@ export function sendChatStream(req: ChatRequest): {
 
           const data = trimmed.slice(5).trim();
           if (data === "[DONE]") {
+            // 如果有累积的工具调用，在结束前发出
+            if (toolCallMap.size > 0) {
+              yield { content: "", done: false, toolCalls: Array.from(toolCallMap.values()) };
+            }
             yield { content: "", done: true };
             return;
           }
 
           try {
             const parsed = JSON.parse(data);
-            const delta = parsed.choices?.[0]?.delta;
+            const choice = parsed.choices?.[0];
+            const delta = choice?.delta;
+            const finishReason = choice?.finish_reason;
+
+            // 处理流式工具调用
+            if (delta?.tool_calls) {
+              for (const tc of delta.tool_calls) {
+                const idx = tc.index ?? 0;
+                if (!toolCallMap.has(idx)) {
+                  toolCallMap.set(idx, {
+                    id: tc.id || "",
+                    type: "function",
+                    index: idx,
+                    function: { name: tc.function?.name || "", arguments: tc.function?.arguments || "" },
+                  });
+                } else {
+                  const existing = toolCallMap.get(idx)!;
+                  if (tc.function?.name) existing.function.name += tc.function.name;
+                  if (tc.function?.arguments) existing.function.arguments += tc.function.arguments;
+                  if (tc.id) existing.id = tc.id;
+                }
+              }
+            }
+
+            // 处理文本内容
             if (delta?.content) {
               yield { content: delta.content, done: false };
             }
-            // Check for finish reason
-            if (parsed.choices?.[0]?.finish_reason === "stop") {
+
+            // 检查 finish_reason
+            if (finishReason === "stop") {
+              yield { content: "", done: true };
+              return;
+            }
+            if (finishReason === "tool_calls") {
+              // 工具调用完成，发出累积的工具调用
+              if (toolCallMap.size > 0) {
+                yield { content: "", done: false, toolCalls: Array.from(toolCallMap.values()) };
+              }
               yield { content: "", done: true };
               return;
             }

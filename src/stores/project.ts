@@ -508,9 +508,9 @@ export const useProjectStore = defineStore("project", () => {
     projects.value.unshift(newProject);
     currentProjectId.value = newProject.id;
 
-    // 新项目复位所有数据为空状态
+    // 新项目复位所有数据为空状态（同时更新内部 projectId，避免空矩阵覆盖旧项目数据）
     editor.resetToDefault();
-    memory.resetToDefault();
+    memory.loadProjectData(currentProjectId.value);
     validation.resetToDefault();
 
     // 自动创建文件系统结构

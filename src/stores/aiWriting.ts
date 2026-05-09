@@ -1,6 +1,7 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
-import { sendChatStream, type ChatMessage } from "../api/ai/client";
+import { sendChatStream, type ChatMessage, type ToolCall } from "../api/ai/client";
+import { getWorkspaceTools, executeToolCall } from "../api/ai/workspace-tools";
 import { useAIStore } from "./ai";
 import { useModelRouter } from "./modelRouter";
 import {
@@ -47,6 +48,7 @@ export const useAIWritingStore = defineStore("aiWriting", () => {
   // Sidebar writing mode state (AIPanel 写作模式)
   const sidebarStreamingContent = ref("");
   const sidebarIsStreaming = ref(false);
+  const sidebarToolStatus = ref("");
   const sidebarError = ref<string | null>(null);
   const sidebarToolResult = ref("");
   const sidebarIsLoadingTool = ref(false);
@@ -528,21 +530,61 @@ export const useAIWritingStore = defineStore("aiWriting", () => {
     msgs.push({ role: "user", content: fullPrompt });
 
     let accumulated = "";
-    try {
-      const { stream, abort } = sendChatStream({
-        model: resolved.modelId,
-        baseUrl: provider.baseUrl,
-        apiKey: provider.apiKey,
-        messages: msgs,
-        temperature: 0.75,
-        maxTokens: 4096,
-      });
-      sidebarAbort = abort;
+    // ─── 工作区沙盒工具 ────────────────────────
+    const { useUIStore } = await import("./ui");
+    const workspacePath = useUIStore().workspacePath;
+    const workspaceTools = workspacePath ? getWorkspaceTools() : undefined;
 
-      for await (const chunk of stream) {
-        if (chunk.done) break;
-        accumulated += chunk.content;
-        sidebarStreamingContent.value = accumulated;
+    try {
+      let currentMsgs = [...msgs];
+
+      for (let round = 0; round < 10; round++) {
+        const { stream, abort } = sendChatStream({
+          model: resolved.modelId,
+          baseUrl: provider.baseUrl,
+          apiKey: provider.apiKey,
+          messages: currentMsgs,
+          temperature: 0.75,
+          maxTokens: 4096,
+          tools: workspaceTools,
+        });
+        sidebarAbort = abort;
+
+        let roundContent = "";
+        let roundToolCalls: ToolCall[] = [];
+        let hasToolCalls = false;
+
+        for await (const chunk of stream) {
+          if (chunk.toolCalls && chunk.toolCalls.length > 0) {
+            roundToolCalls = chunk.toolCalls;
+            hasToolCalls = true;
+          }
+          if (chunk.content) {
+            roundContent += chunk.content;
+            accumulated += chunk.content;
+            sidebarStreamingContent.value = accumulated;
+          }
+          if (chunk.done) break;
+        }
+
+        if (!hasToolCalls || roundToolCalls.length === 0) break;
+
+        // 执行工具调用
+        const assistantToolMsg: ChatMessage = {
+          role: "assistant",
+          content: roundContent || null,
+          tool_calls: roundToolCalls,
+        };
+        currentMsgs.push(assistantToolMsg);
+
+        for (const tc of roundToolCalls) {
+          const result = await executeToolCall(tc, { workspacePath });
+          currentMsgs.push({
+            role: "tool",
+            tool_call_id: tc.id,
+            content: typeof result === "string" ? result : JSON.stringify(result),
+          });
+        }
       }
 
       router.recordUsage("writing", resolved.providerId, resolved.modelId, Math.ceil(accumulated.length * 0.4));
@@ -768,6 +810,7 @@ export const useAIWritingStore = defineStore("aiWriting", () => {
     // Sidebar exports
     sidebarStreamingContent,
     sidebarIsStreaming,
+    sidebarToolStatus,
     sidebarError,
     sidebarToolResult,
     sidebarIsLoadingTool,

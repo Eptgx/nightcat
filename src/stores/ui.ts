@@ -21,6 +21,8 @@ interface FontSizeSettings {
 interface TemplateDefaults {
   /** 黄金开篇 · 小说类型（无默认值，必填） */
   goldenNovelType: string;
+  /** 黄金开篇 · 用户灵感（可选） */
+  goldenInspiration: string;
   /** 黄金开篇 · 写作风格 */
   goldenWritingStyle: string;
   /** 黄金开篇 · 标题 + 字数约束 */
@@ -65,6 +67,7 @@ function loadTemplateDefaults(): TemplateDefaults {
   }
   return {
     goldenNovelType: "",
+    goldenInspiration: "",
     goldenWritingStyle: DEFAULT_GOLDEN_WRITING_STYLE,
     goldenTitleWord: DEFAULT_GOLDEN_TITLE_WORD,
     bodyWritingStyle: DEFAULT_BODY_WRITING_STYLE,
@@ -92,6 +95,24 @@ export const useUIStore = defineStore("ui", () => {
   });
   const bottomPanelExpanded = ref(false);
   const currentBottomPanel = ref("timeline");
+
+  // ─── 工作区沙盒 ──────────────────────────────────
+  const workspacePath = ref(localStorage.getItem("nightcat-workspace-path") || "");
+  const showWorkspaceDrawer = ref(false);
+
+  function setWorkspacePath(path: string) {
+    workspacePath.value = path;
+    localStorage.setItem("nightcat-workspace-path", path);
+  }
+
+  function clearWorkspace() {
+    workspacePath.value = "";
+    localStorage.removeItem("nightcat-workspace-path");
+  }
+
+  function toggleWorkspaceDrawer() {
+    showWorkspaceDrawer.value = !showWorkspaceDrawer.value;
+  }
 
   const isFullscreen = ref(false);
   const currentFullscreenPanel = ref("validation");
@@ -237,5 +258,10 @@ export const useUIStore = defineStore("ui", () => {
     setCustomBorderColor,
     setCustomLineColor,
     resetCustomColors,
+    workspacePath,
+    showWorkspaceDrawer,
+    setWorkspacePath,
+    clearWorkspace,
+    toggleWorkspaceDrawer,
   };
 });
