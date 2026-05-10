@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useUIStore } from "../stores/ui";
+import { useProjectStore } from "../stores/project";
 import { onMounted, onUnmounted } from "vue";
 import TimelinePanel from "./panels/TimelinePanel.vue";
 import CausalityGraph from "./panels/CausalityGraph.vue";
@@ -10,6 +11,7 @@ import WorldWiki from "./panels/WorldWiki.vue";
 import CompressionPanel from "./panels/CompressionPanel.vue";
 
 const ui = useUIStore();
+const projectStore = useProjectStore();
 
 const panels = [
   { id: "timeline", title: "时间轴", icon: "📅", component: TimelinePanel },
@@ -67,6 +69,7 @@ onUnmounted(() => {
       <main class="fullscreen-content">
         <component
           :is="panels.find(p => p.id === ui.currentFullscreenPanel)?.component"
+          :key="projectStore.currentProjectId"
           :fullscreen="true"
         />
       </main>

@@ -11,6 +11,7 @@ export interface ChatEntry {
   id: string;
   role: "user" | "assistant" | "system";
   content: string;
+  reasoning_content?: string;
   timestamp: number;
 }
 
@@ -892,7 +893,11 @@ export const useChatStore = defineStore("chat", () => {
     // Build chat history for API
     const apiMessages: ChatMessage[] = messages.value
       .filter((m) => m.id !== assistantId) // exclude the placeholder
-      .map((m) => ({ role: m.role, content: m.content }));
+      .map((m) => {
+        const msg: ChatMessage = { role: m.role, content: m.content };
+        if (m.reasoning_content) msg.reasoning_content = m.reasoning_content;
+        return msg;
+      });
 
     // 注入上下文（始终注入被动上下文，工具结果为额外补充）
     const contextStr = assembleChatContextString();
@@ -918,6 +923,7 @@ export const useChatStore = defineStore("chat", () => {
 
     try {
       let fullContent = "";
+      let fullReasoningContent = "";
       let currentMessages = [...apiMessages];
 
       // 工具调用循环：最多 10 轮防止无限循环
@@ -938,11 +944,15 @@ export const useChatStore = defineStore("chat", () => {
         let roundContent = "";
         let roundToolCalls: ToolCall[] = [];
         let hasToolCalls = false;
+        let roundReasoningContent = "";
 
         for await (const chunk of stream) {
           if (chunk.toolCalls && chunk.toolCalls.length > 0) {
             roundToolCalls = chunk.toolCalls;
             hasToolCalls = true;
+          }
+          if (chunk.reasoningContent) {
+            roundReasoningContent += chunk.reasoningContent;
           }
           if (chunk.content) {
             roundContent += chunk.content;
@@ -958,6 +968,7 @@ export const useChatStore = defineStore("chat", () => {
         }
 
         fullContent += roundContent;
+        fullReasoningContent = roundReasoningContent;
 
         // 如果没有工具调用，本轮结束
         if (!hasToolCalls || roundToolCalls.length === 0) break;
@@ -967,6 +978,7 @@ export const useChatStore = defineStore("chat", () => {
         const assistantToolMsg: ChatMessage = {
           role: "assistant",
           content: roundContent || null,
+          reasoning_content: roundReasoningContent || undefined,
           tool_calls: roundToolCalls,
         };
         currentMessages.push(assistantToolMsg);
@@ -992,6 +1004,7 @@ export const useChatStore = defineStore("chat", () => {
         messages.value[finalIdx] = {
           ...messages.value[finalIdx],
           content: fullContent,
+          reasoning_content: fullReasoningContent || undefined,
           timestamp: Date.now(),
         };
       }

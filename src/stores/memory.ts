@@ -6,7 +6,7 @@
  */
 
 import { defineStore } from "pinia";
-import { ref, computed, watch } from "vue";
+import { ref, computed, watch, nextTick } from "vue";
 import { useProjectStore } from "./project";
 import { useDatabaseService } from "../api/storage/database-service";
 import type {
@@ -151,6 +151,20 @@ export const useMemoryStore = defineStore("memory", () => {
     projectId = useProjectStore().currentProjectId;
   } catch { /* Pinia 尚未初始化 */ }
 
+  /** 异步加载序列号，防止竞态条件 */
+  let _loadSeq = 0;
+
+  // 延迟重试：Pinia 尚未就绪时用 "default"，等就绪后修正
+  nextTick(() => {
+    try {
+      const pid = useProjectStore().currentProjectId;
+      if (pid !== projectId) {
+        projectId = pid;
+        matrix.value = loadMatrixForProject(projectId);
+      }
+    } catch { /* 静默 */ }
+  });
+
   function storageKey() {
     return `nightcat-${projectId}-memory-matrix`;
   }
@@ -161,18 +175,18 @@ export const useMemoryStore = defineStore("memory", () => {
   // 自动持久化（写入当前项目隔离的 key）
   watch(matrix, (val) => {
     localStorage.setItem(storageKey(), JSON.stringify(val));
-    syncMatrixToDatabase(val);
+    syncMatrixToDatabase(val, projectId);
     useProjectStore().saveMemoryToFS(val).catch(() => {});
   }, { deep: true });
 
   // ─── SQLite 数据库持久化 ────────────────────────────
 
   /** 同步记忆矩阵到 SQLite 数据库 */
-  async function syncMatrixToDatabase(val: PersistedMatrix) {
+  async function syncMatrixToDatabase(val: PersistedMatrix, targetProjectId?: string) {
     try {
       const svc = useDatabaseService();
       if (!svc.ready) return;
-      await svc.saveMemoryMatrix(projectId, val);
+      await svc.saveMemoryMatrix(targetProjectId ?? projectId, val);
     } catch {
       // 静默
     }
@@ -180,12 +194,16 @@ export const useMemoryStore = defineStore("memory", () => {
 
   /** 从 SQLite 加载记忆矩阵并覆盖内存 + localStorage */
   async function loadMatrixFromDatabase() {
+    const seq = ++_loadSeq;
     try {
       const svc = useDatabaseService();
       if (!svc.ready) {
         await svc.initialize();
         if (!svc.ready) return;
       }
+      // 丢弃过期的异步结果（快速切书时防竞态）
+      if (seq !== _loadSeq) return;
+
       const dbData = await svc.loadMemoryMatrix<PersistedMatrix>(projectId);
       if (!dbData || !dbData.timeline) return;
 
@@ -197,12 +215,13 @@ export const useMemoryStore = defineStore("memory", () => {
           const localData = JSON.parse(localRaw) as PersistedMatrix;
           if (localData.lastUpdatedChapter >= dbData.lastUpdatedChapter) {
             // 保留 localStorage 数据并同步写回 SQLite
-            syncMatrixToDatabase(matrix.value as PersistedMatrix).catch(() => {});
+            syncMatrixToDatabase(matrix.value as PersistedMatrix, projectId).catch(() => {});
             return;
           }
         }
       } catch {}
 
+      if (seq !== _loadSeq) return;
       matrix.value = dbData;
       // 同步回 localStorage
       localStorage.setItem(storageKey(), JSON.stringify(dbData));
@@ -255,7 +274,7 @@ export const useMemoryStore = defineStore("memory", () => {
   function saveProjectData(targetProjectId: string) {
     localStorage.setItem(`nightcat-${targetProjectId}-memory-matrix`, JSON.stringify(matrix.value));
     // 同步到 SQLite
-    syncMatrixToDatabase(matrix.value as PersistedMatrix);
+    syncMatrixToDatabase(matrix.value as PersistedMatrix, targetProjectId);
     // 同步到文件系统 memory/ 目录
     useProjectStore().saveMemoryToFS(matrix.value).catch(() => {});
   }

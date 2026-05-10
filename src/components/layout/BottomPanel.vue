@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { useUIStore } from "../../stores/ui";
+import { useProjectStore } from "../../stores/project";
 import TimelinePanel from "../panels/TimelinePanel.vue";
 import CausalityGraph from "../panels/CausalityGraph.vue";
 import CharacterNetwork from "../panels/CharacterNetwork.vue";
@@ -10,6 +11,7 @@ import WorldWiki from "../panels/WorldWiki.vue";
 import CompressionPanel from "../panels/CompressionPanel.vue";
 
 const ui = useUIStore();
+const projectStore = useProjectStore();
 
 const panels = [
   { id: "timeline", label: "时间轴", icon: "📅", component: TimelinePanel },
@@ -62,7 +64,7 @@ function openFullscreen(panelId: string) {
     </div>
 
     <div v-if="ui.bottomPanelExpanded" class="bottom-content">
-      <component :is="currentPanelComponent" />
+      <component :is="currentPanelComponent" :key="projectStore.currentProjectId" />
       <button class="fullscreen-trigger" @click="openFullscreen(ui.currentBottomPanel)" title="全屏查看">
         ⛶
       </button>

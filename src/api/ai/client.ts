@@ -3,6 +3,7 @@ import { apiFetch } from "./fetch-wrapper";
 export interface ChatMessage {
   role: "user" | "assistant" | "system" | "tool";
   content: string | null;
+  reasoning_content?: string;
   tool_calls?: ToolCall[];
   tool_call_id?: string;
 }
@@ -12,6 +13,8 @@ export interface StreamChunk {
   done: boolean;
   /** 工具调用（仅在流结束时收集完成） */
   toolCalls?: ToolCall[];
+  /** DeepSeek Thinking 模式的推理内容 */
+  reasoningContent?: string;
   /** 工具执行状态（用于 UI 显示） */
   toolStatus?: string;
 }
@@ -146,6 +149,8 @@ export function sendChatStream(req: ChatRequest): {
     let buffer = "";
     // 用于累加流式工具调用（按 index 分组）
     const toolCallMap = new Map<number, ToolCall>();
+    // 用于累加 reasoning_content
+    let reasoningContent = "";
 
     try {
       while (true) {
@@ -196,9 +201,15 @@ export function sendChatStream(req: ChatRequest): {
               }
             }
 
+            // 处理 reasoning_content（DeepSeek Thinking 模式）
+            if (delta?.reasoning_content) {
+              reasoningContent += delta.reasoning_content;
+            }
+
             // 处理文本内容
             if (delta?.content) {
-              yield { content: delta.content, done: false };
+              yield { content: delta.content, done: false, reasoningContent: reasoningContent || undefined };
+              reasoningContent = "";
             }
 
             // 检查 finish_reason

@@ -52,6 +52,9 @@ export const useAIWritingStore = defineStore("aiWriting", () => {
   const sidebarError = ref<string | null>(null);
   const sidebarToolResult = ref("");
   const sidebarIsLoadingTool = ref(false);
+
+  // 写作模式参考文件
+  const sidebarReferenceFiles = ref<{ name: string; path: string; content: string }[]>([]);
   let sidebarAbort: (() => void) | null = null;
 
   const EXTRACTION_STEPS = [
@@ -499,7 +502,7 @@ export const useAIWritingStore = defineStore("aiWriting", () => {
    * 创作模式：使用完整的模板提示词直接创作
    * 与 sidebarWrite 不同，此方法使用极简系统提示词 + 已经组装好的完整创作指令
    */
-  async function sidebarCreate(fullPrompt: string) {
+  async function sidebarCreate(fullPrompt: string, writingStyle?: string) {
     if (!fullPrompt.trim() || sidebarIsStreaming.value) return;
 
     const router = useModelRouter();
@@ -523,11 +526,27 @@ export const useAIWritingStore = defineStore("aiWriting", () => {
     const chatStore = useChatStore();
     const contextStr = chatStore.assembleChatContextString();
 
-    const msgs: ChatMessage[] = [{ role: "system", content: CREATE_SYSTEM_PROMPT }];
+    // 注入参考文件内容（放在用户提示词后面）
+    let finalPrompt = fullPrompt;
+    if (sidebarReferenceFiles.value.length > 0) {
+      const refSections = sidebarReferenceFiles.value.map(
+        (f) => `### ${f.name}\n${f.content}`
+      );
+      finalPrompt += `\n\n---\n以下工作区文件作为参考数据：\n${refSections.join("\n\n")}\n---`;
+    }
+
+    // 写作风格强调：注入到系统提示词（开头）和用户消息末尾（结尾）
+    let sysPrompt = CREATE_SYSTEM_PROMPT;
+    if (writingStyle) {
+      sysPrompt += `\n\n===== 写作要求 =====\n${writingStyle}\n========================`;
+      finalPrompt += `\n\n===== 写作要求（再次强调） =====\n${writingStyle}\n========================`;
+    }
+
+    const msgs: ChatMessage[] = [{ role: "system", content: sysPrompt }];
     if (contextStr) {
       msgs.push({ role: "system", content: contextStr });
     }
-    msgs.push({ role: "user", content: fullPrompt });
+    msgs.push({ role: "user", content: finalPrompt });
 
     let accumulated = "";
     // ─── 工作区沙盒工具 ────────────────────────
@@ -553,11 +572,15 @@ export const useAIWritingStore = defineStore("aiWriting", () => {
         let roundContent = "";
         let roundToolCalls: ToolCall[] = [];
         let hasToolCalls = false;
+        let roundReasoningContent = "";
 
         for await (const chunk of stream) {
           if (chunk.toolCalls && chunk.toolCalls.length > 0) {
             roundToolCalls = chunk.toolCalls;
             hasToolCalls = true;
+          }
+          if (chunk.reasoningContent) {
+            roundReasoningContent += chunk.reasoningContent;
           }
           if (chunk.content) {
             roundContent += chunk.content;
@@ -573,6 +596,7 @@ export const useAIWritingStore = defineStore("aiWriting", () => {
         const assistantToolMsg: ChatMessage = {
           role: "assistant",
           content: roundContent || null,
+          reasoning_content: roundReasoningContent || undefined,
           tool_calls: roundToolCalls,
         };
         currentMsgs.push(assistantToolMsg);
@@ -787,6 +811,29 @@ export const useAIWritingStore = defineStore("aiWriting", () => {
     }
   }
 
+  /** 添加参考文件（从工作区读取内容） */
+  async function addSidebarReferenceFile(filePath: string, fileName: string): Promise<void> {
+    if (!filePath) return;
+    // 避免重复添加
+    if (sidebarReferenceFiles.value.some(f => f.path === filePath)) return;
+    try {
+      const isTauri = typeof window !== "undefined" && "__TAURI__" in window;
+      if (!isTauri) throw new Error("文件操作仅支持 Tauri 桌面环境");
+      const { readTextFile } = await import("@tauri-apps/plugin-fs");
+      const content = await readTextFile(filePath, { baseDir: undefined as any });
+      sidebarReferenceFiles.value.push({ name: fileName, path: filePath, content });
+    } catch (err: any) {
+      sidebarError.value = `读取参考文件失败：${err.message ?? err}`;
+    }
+  }
+
+  /** 移除参考文件 */
+  function removeSidebarReferenceFile(index: number) {
+    if (index >= 0 && index < sidebarReferenceFiles.value.length) {
+      sidebarReferenceFiles.value.splice(index, 1);
+    }
+  }
+
   return {
     mode,
     selectedText,
@@ -814,6 +861,7 @@ export const useAIWritingStore = defineStore("aiWriting", () => {
     sidebarError,
     sidebarToolResult,
     sidebarIsLoadingTool,
+    sidebarReferenceFiles,
     sidebarWrite,
     sidebarCreate,
     sidebarInsertContent,
@@ -822,5 +870,7 @@ export const useAIWritingStore = defineStore("aiWriting", () => {
     sidebarGenerateReview,
     sidebarGenerateExtraction,
     sidebarClear,
+    addSidebarReferenceFile,
+    removeSidebarReferenceFile,
   };
 });

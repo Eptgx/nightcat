@@ -186,22 +186,26 @@ async function handleCreate() {
   if (aiWriting.sidebarIsStreaming) return;
   if (isFirstChapter.value && !localNovelType.value.trim()) return;
 
+  const writingStyle = isFirstChapter.value
+    ? localWritingStyle.value.trim()
+    : localBodyWritingStyle.value.trim();
+
   let fullPrompt: string;
   if (isFirstChapter.value) {
     fullPrompt = buildGoldenOpeningPrompt({
       novelType: localNovelType.value.trim(),
       inspiration: localInspiration.value.trim(),
-      writingStyle: localWritingStyle.value.trim(),
+      writingStyle,
       titleWord: localTitleWord.value.trim(),
     });
   } else {
     fullPrompt = buildBodyWritingPrompt(chapterNumber.value, {
-      writingStyle: localBodyWritingStyle.value.trim(),
+      writingStyle,
       titleWord: localBodyTitleWord.value.trim(),
     });
   }
 
-  await aiWriting.sidebarCreate(fullPrompt);
+  await aiWriting.sidebarCreate(fullPrompt, writingStyle);
 }
 
 function insertWritingResult() {
@@ -231,6 +235,30 @@ async function openWorkspaceFolder() {
   try {
     const { openPath } = await import("@tauri-apps/plugin-opener");
     openPath(ui.workspacePath);
+  } catch {
+    // 浏览器模式不支持
+  }
+}
+
+/** 选择参考文件（从工作区选取） */
+async function selectReferenceFiles() {
+  if (!ui.workspacePath) return;
+  try {
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const selected = await open({
+      directory: false,
+      multiple: true,
+      title: "选择参考文件",
+      defaultPath: ui.workspacePath,
+      filters: [{ name: "文本文件", extensions: ["txt", "md", "json", "js", "ts", "vue", "yaml", "yml", "toml", "css", "html"] }],
+    });
+    if (selected) {
+      const paths = Array.isArray(selected) ? selected : [selected];
+      for (const fp of paths) {
+        const name = fp.replace(/\\/g, "/").split("/").pop() || fp;
+        await aiWriting.addSidebarReferenceFile(fp, name);
+      }
+    }
   } catch {
     // 浏览器模式不支持
   }
@@ -480,6 +508,37 @@ function renderMarkdown(text: string): string {
       >
         <span class="writing-chapter-label">✍️ 写作模式 · {{ isFirstChapter ? '黄金开篇' : '正文创作' }}</span>
         <span class="writing-chapter-info">{{ currentChapterInfo || '当前无章节' }}</span>
+      </div>
+
+      <!-- 参考文件 -->
+      <div class="ref-files-section">
+        <div class="ref-files-header">
+          <span class="ref-files-label">📎 参考文件</span>
+          <button
+            v-if="ui.workspacePath"
+            class="ref-files-add-btn"
+            :style="{ border: `1px solid ${ui.currentTheme.colors.borderGlass}` }"
+            :disabled="aiWriting.sidebarIsStreaming"
+            @click="selectReferenceFiles"
+          >+ 选择文件</button>
+          <span v-else class="ref-files-hint">请先设置工作区路径</span>
+        </div>
+        <div v-if="aiWriting.sidebarReferenceFiles.length === 0" class="ref-files-empty">
+          未选择参考文件，AI 将仅根据提示词模板生成内容
+        </div>
+        <div
+          v-for="(file, idx) in aiWriting.sidebarReferenceFiles"
+          :key="idx"
+          class="ref-file-item"
+          :style="{ border: `1px solid ${ui.currentTheme.colors.borderGlass}` }"
+        >
+          <span class="ref-file-name">{{ file.name }}</span>
+          <button
+            class="ref-file-remove"
+            :disabled="aiWriting.sidebarIsStreaming"
+            @click="aiWriting.removeSidebarReferenceFile(idx)"
+          >✕</button>
+        </div>
       </div>
 
       <!-- 第一章：黄金开篇变量输入 -->
@@ -733,11 +792,11 @@ function renderMarkdown(text: string): string {
                 <label>温度 <span class="param-hint">(Temperature)</span></label>
                 <div class="slider-group">
                   <input
-                    type="range" min="0" max="2" step="0.05"
+                    type="range" min="0" max="2" step="0.1"
                     v-model.number="chat.sessionTemperature"
                     class="slider"
                   />
-                  <span class="slider-val">{{ chat.sessionTemperature.toFixed(2) }}</span>
+                  <span class="slider-val">{{ chat.sessionTemperature.toFixed(1) }}</span>
                 </div>
               </div>
               <div class="param-row">
@@ -1947,6 +2006,7 @@ function renderMarkdown(text: string): string {
   font-family: inherit;
   text-align: center;
   outline: none;
+  appearance: textfield;
   -moz-appearance: textfield;
 }
 
@@ -2245,6 +2305,99 @@ function renderMarkdown(text: string): string {
 
 .writing-tool-btn:disabled {
   opacity: 0.35;
+  cursor: not-allowed;
+}
+
+/* ─── 参考文件样式 ───────────────────── */
+.ref-files-section {
+  margin-bottom: 12px;
+}
+
+.ref-files-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.ref-files-label {
+  font-size: 13px;
+  font-weight: 500;
+  opacity: 0.85;
+}
+
+.ref-files-hint {
+  font-size: 11px;
+  opacity: 0.5;
+}
+
+.ref-files-add-btn {
+  margin-left: auto;
+  padding: 3px 10px;
+  border-radius: 6px;
+  background: rgba(196, 92, 72, 0.15);
+  color: inherit;
+  cursor: pointer;
+  font-size: 12px;
+  font-family: inherit;
+  transition: all 0.15s;
+}
+
+.ref-files-add-btn:hover:not(:disabled) {
+  background: rgba(196, 92, 72, 0.3);
+}
+
+.ref-files-add-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.ref-files-empty {
+  font-size: 11px;
+  opacity: 0.45;
+  padding: 4px 0;
+}
+
+.ref-file-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  margin-bottom: 4px;
+  font-size: 12px;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.ref-file-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ref-file-remove {
+  width: 18px;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: rgba(196, 92, 72, 0.6);
+  cursor: pointer;
+  font-size: 11px;
+  transition: all 0.15s;
+}
+
+.ref-file-remove:hover:not(:disabled) {
+  background: rgba(196, 92, 72, 0.2);
+  color: rgba(196, 92, 72, 0.9);
+}
+
+.ref-file-remove:disabled {
+  opacity: 0.3;
   cursor: not-allowed;
 }
 

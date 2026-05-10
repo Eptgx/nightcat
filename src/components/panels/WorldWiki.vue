@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { useMemoryStore } from "../../stores/memory";
+import { useProjectStore } from "../../stores/project";
 import { useUIStore } from "../../stores/ui";
 import type { HardRule, SoftRule, SettingLock, HardRuleCategory, SoftRuleCategory } from "../../types/world";
 import ConfirmDialog from "../common/ConfirmDialog.vue";
@@ -10,6 +11,7 @@ defineProps<{ fullscreen?: boolean }>();
 
 const memory = useMemoryStore();
 const ui = useUIStore();
+const projectStore = useProjectStore();
 
 // ─── 标签页 ────────────────────────────────────────
 
@@ -205,8 +207,11 @@ function confirmDeleteLock(id: string, element: string) {
 
 // ─── 世界观文档 ────────────────────────────────────
 
-const DOC_KEY = "nightcat-world-document";
-const worldDoc = ref(localStorage.getItem(DOC_KEY) || "");
+function getDocKey() {
+  return `nightcat-world-document-${projectStore.currentProjectId}`;
+}
+
+const worldDoc = ref(localStorage.getItem(getDocKey()) || "");
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -215,7 +220,7 @@ function onDocInput(e: Event) {
   worldDoc.value = target.value;
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    localStorage.setItem(DOC_KEY, worldDoc.value);
+    localStorage.setItem(getDocKey(), worldDoc.value);
   }, 500);
 }
 
@@ -370,7 +375,7 @@ function clearAllWorldData() {
     wc.softRules.splice(0, wc.softRules.length);
     wc.settingLocks.splice(0, wc.settingLocks.length);
     worldDoc.value = "";
-    localStorage.removeItem(DOC_KEY);
+    localStorage.removeItem(getDocKey());
     localStorage.setItem(SEEDED_KEY, "1");
   } finally {
     showClearConfirm.value = false;

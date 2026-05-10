@@ -359,11 +359,11 @@ function doDeleteProvider() {
                       type="range"
                       min="0"
                       max="2"
-                      step="0.05"
+                      step="0.1"
                       v-model.number="form.temperature"
                       class="slider"
                     />
-                    <span class="slider-value">{{ form.temperature.toFixed(2) }}</span>
+                    <span class="slider-value">{{ form.temperature.toFixed(1) }}</span>
                   </div>
                 </div>
                 <div class="form-group">
