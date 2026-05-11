@@ -502,6 +502,66 @@ const userPrompts = computed(() => promptStore.getByType("user"));
                     >↺</button>
                   </div>
                 </div>
+                <div class="color-row">
+                  <label>编辑区字体颜色</label>
+                  <div class="color-picker-group">
+                    <input
+                      type="color"
+                      :value="ui.customColors.editorFontColor || ui.currentTheme.colors.text"
+                      class="color-input"
+                      @input="ui.setCustomEditorFontColor(($event.target as HTMLInputElement).value)"
+                    />
+                    <span class="color-val">
+                      {{ ui.customColors.editorFontColor || '跟随主题' }}
+                    </span>
+                    <button
+                      v-if="ui.customColors.editorFontColor"
+                      class="color-reset-btn"
+                      @click="ui.setCustomEditorFontColor(null)"
+                      title="恢复默认"
+                    >↺</button>
+                  </div>
+                </div>
+                <div class="color-row">
+                  <label>编辑区背景颜色</label>
+                  <div class="color-picker-group">
+                    <input
+                      type="color"
+                      :value="ui.customColors.editorBgColor || ui.currentTheme.colors.background"
+                      class="color-input"
+                      @input="ui.setCustomEditorBgColor(($event.target as HTMLInputElement).value)"
+                    />
+                    <span class="color-val">
+                      {{ ui.customColors.editorBgColor || '跟随主题' }}
+                    </span>
+                    <button
+                      v-if="ui.customColors.editorBgColor"
+                      class="color-reset-btn"
+                      @click="ui.setCustomEditorBgColor(null)"
+                      title="恢复默认"
+                    >↺</button>
+                  </div>
+                </div>
+                <div class="color-row">
+                  <label>光标颜色</label>
+                  <div class="color-picker-group">
+                    <input
+                      type="color"
+                      :value="ui.customColors.cursorColor || ui.currentTheme.colors.cursorColor"
+                      class="color-input"
+                      @input="ui.setCustomCursorColor(($event.target as HTMLInputElement).value)"
+                    />
+                    <span class="color-val">
+                      {{ ui.customColors.cursorColor || '跟随主题' }}
+                    </span>
+                    <button
+                      v-if="ui.customColors.cursorColor"
+                      class="color-reset-btn"
+                      @click="ui.setCustomCursorColor(null)"
+                      title="恢复默认"
+                    >↺</button>
+                  </div>
+                </div>
               </div>
 
               <!-- Preview -->

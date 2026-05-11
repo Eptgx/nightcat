@@ -90,7 +90,7 @@ watch(
       :editor="editor"
       class="editor-content"
       :style="{
-        color: ui.currentTheme.colors.text,
+        color: ui.customColors.editorFontColor || ui.currentTheme.colors.text,
         fontFamily: ui.currentTheme.fonts.editor,
       }"
     />
@@ -110,6 +110,8 @@ watch(
   font-size: var(--font-size-editor, 16px);
   line-height: 1.8;
   padding: 0;
+  caret-color: var(--cursor-color, #c4533a);
+  background: var(--editor-bg, transparent);
 }
 .editor-content .ProseMirror p.is-editor-empty:first-child::before {
   content: attr(data-placeholder);

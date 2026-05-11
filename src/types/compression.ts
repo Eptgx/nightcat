@@ -171,5 +171,8 @@ export interface CompressionProgress {
   label: string;            // "压缩第1~10章记忆"
   percent: number;          // 0-100
   step: string;             // 当前步骤描述
+  currentStep: number;      // 当前步骤索引
+  totalSteps: number;       // 总步骤数
+  stepList: string[];       // 所有步骤名称列表
   error?: string;
 }

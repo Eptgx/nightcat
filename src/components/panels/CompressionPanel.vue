@@ -102,6 +102,13 @@ async function handleCompressBatch(item: {
   isCompressing.value = true;
   showError.value = "";
 
+  const batchSteps = [
+    "准备提取数据...",
+    "正在发送数据给 AI...",
+    "AI 正在分析合并中，请稍候...",
+    "正在解析返回结果...",
+    "正在写入数据库...",
+  ];
   memory.updateCompressionProgress({
     active: true,
     type: "batch",
@@ -109,6 +116,9 @@ async function handleCompressBatch(item: {
     label: `压缩第${item.chapterRange[0]}~${item.chapterRange[1]}章记忆`,
     percent: 0,
     step: "准备中...",
+    currentStep: 0,
+    totalSteps: 5,
+    stepList: batchSteps,
   });
 
   // 收集该 batch 内所有章节的提取数据
@@ -125,8 +135,11 @@ async function handleCompressBatch(item: {
     item.volumeId,
     item.volumeNumber,
     (p) => {
-      if (p.step) memory.updateCompressionProgress({ step: p.step });
-      if (p.percent !== undefined) memory.updateCompressionProgress({ percent: p.percent });
+      const updates: Record<string, any> = {};
+      if (p.step) updates.step = p.step;
+      if (p.percent !== undefined) updates.percent = p.percent;
+      if (p.currentStep !== undefined) updates.currentStep = p.currentStep;
+      memory.updateCompressionProgress(updates);
     }
   );
 
@@ -149,6 +162,13 @@ async function handleCompressVolume(item: { volumeId: string; volumeNumber: numb
   isCompressing.value = true;
   showError.value = "";
 
+  const volSteps = [
+    "准备批次浓缩数据...",
+    "正在发送整卷记忆给 AI...",
+    "AI 正在生成卷摘要中，请稍候...",
+    "正在解析卷级结果...",
+    "正在写入数据库...",
+  ];
   memory.updateCompressionProgress({
     active: true,
     type: "volume",
@@ -156,6 +176,9 @@ async function handleCompressVolume(item: { volumeId: string; volumeNumber: numb
     label: `压缩第${item.volumeNumber}卷记忆`,
     percent: 0,
     step: "准备中...",
+    currentStep: 0,
+    totalSteps: volSteps.length,
+    stepList: volSteps,
   });
 
   const batches = memory.compressedBatchList.filter(
@@ -167,8 +190,11 @@ async function handleCompressVolume(item: { volumeId: string; volumeNumber: numb
     item.volumeNumber,
     batches,
     (p) => {
-      if (p.step) memory.updateCompressionProgress({ step: p.step });
-      if (p.percent !== undefined) memory.updateCompressionProgress({ percent: p.percent });
+      const updates: Record<string, any> = {};
+      if (p.step) updates.step = p.step;
+      if (p.percent !== undefined) updates.percent = p.percent;
+      if (p.currentStep !== undefined) updates.currentStep = p.currentStep;
+      memory.updateCompressionProgress(updates);
     }
   );
 
@@ -272,7 +298,23 @@ function timeAgo(dateStr: string): string {
           :style="{ width: progress.percent + '%' }"
         />
       </div>
-      <div class="progress-step" :class="{ error: progress.error }">
+      <!-- 步骤列表 -->
+      <div v-if="progress.stepList && progress.stepList.length > 0" class="cp-steps">
+        <div
+          v-for="(s, idx) in progress.stepList"
+          :key="idx"
+          class="cp-step"
+          :class="{
+            done: idx < progress.currentStep,
+            active: idx === progress.currentStep,
+            future: idx > progress.currentStep,
+          }"
+        >
+          <span class="cp-step-dot">{{ idx < progress.currentStep ? '✓' : idx === progress.currentStep ? '●' : '○' }}</span>
+          <span class="cp-step-label">{{ s }}</span>
+        </div>
+      </div>
+      <div v-else class="progress-step" :class="{ error: progress.error }">
         {{ progress.error ? `❌ ${progress.error}` : progress.step }}
       </div>
       <button v-if="progress.error" class="retry-btn" @click="dismissError">
@@ -621,6 +663,41 @@ function statusText(status: string): string {
   opacity: 1;
   color: #e53935;
 }
+
+/* 步骤列表 */
+.cp-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 0;
+}
+.cp-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  transition: all 0.2s;
+}
+.cp-step.future {
+  opacity: 0.3;
+}
+.cp-step.done {
+  opacity: 0.75;
+}
+.cp-step.active {
+  opacity: 1;
+  font-weight: 600;
+}
+.cp-step-dot {
+  width: 14px;
+  text-align: center;
+  font-size: 10px;
+  flex-shrink: 0;
+}
+.cp-step-label {
+  line-height: 1.3;
+}
+
 .retry-btn {
   align-self: flex-end;
   padding: 4px 12px;

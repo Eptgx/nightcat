@@ -36,6 +36,9 @@ interface TemplateDefaults {
 interface CustomColors {
   borderColor: string | null;
   lineColor: string | null;
+  cursorColor: string | null;
+  editorFontColor: string | null;
+  editorBgColor: string | null;
 }
 
 function loadFontSize(): FontSizeSettings {
@@ -55,7 +58,7 @@ function loadCustomColors(): CustomColors {
   } catch {
     /* ignore */
   }
-  return { borderColor: null, lineColor: null };
+  return { borderColor: null, lineColor: null, cursorColor: null, editorFontColor: null, editorBgColor: null };
 }
 
 function loadTemplateDefaults(): TemplateDefaults {
@@ -153,8 +156,20 @@ export const useUIStore = defineStore("ui", () => {
     customColors.value.lineColor = color;
   }
 
+  function setCustomCursorColor(color: string | null) {
+    customColors.value.cursorColor = color;
+  }
+
+  function setCustomEditorFontColor(color: string | null) {
+    customColors.value.editorFontColor = color;
+  }
+
+  function setCustomEditorBgColor(color: string | null) {
+    customColors.value.editorBgColor = color;
+  }
+
   function resetCustomColors() {
-    customColors.value = { borderColor: null, lineColor: null };
+    customColors.value = { borderColor: null, lineColor: null, cursorColor: null, editorFontColor: null, editorBgColor: null };
   }
 
   function toggleTheme() {
@@ -257,6 +272,9 @@ export const useUIStore = defineStore("ui", () => {
     setUIFontSize,
     setCustomBorderColor,
     setCustomLineColor,
+    setCustomCursorColor,
+    setCustomEditorFontColor,
+    setCustomEditorBgColor,
     resetCustomColors,
     workspacePath,
     showWorkspaceDrawer,

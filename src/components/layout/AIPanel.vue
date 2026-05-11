@@ -22,6 +22,9 @@ const panelMode = ref<"chat" | "writing">("chat");
 const chatInput = ref("");
 const messagesContainer = ref<HTMLElement | null>(null);
 const showSettings = ref(false);
+const showFullscreenInput = ref(false);
+const fullscreenInputContent = ref("");
+const chatTextareaRef = ref<HTMLTextAreaElement | null>(null);
 
 // ─── 创作模式状态 ──────────────────────────────────
 const chapterNumber = computed(() => editorStore.currentChapter?.number ?? 1);
@@ -141,12 +144,51 @@ function sendMessage() {
   const text = chatInput.value;
   chatInput.value = "";
   chat.send(text);
+  nextTick(autoResizeTextarea);
 }
 
 function handleKeydown(e: KeyboardEvent) {
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
     sendMessage();
+  }
+}
+
+function autoResizeTextarea() {
+  const el = chatTextareaRef.value;
+  if (!el) return;
+  el.style.height = 'auto';
+  el.style.height = Math.min(el.scrollHeight, 200) + 'px';
+}
+
+function openFullscreenInput() {
+  fullscreenInputContent.value = chatInput.value;
+  showFullscreenInput.value = true;
+  nextTick(() => {
+    const el = document.querySelector('.fullscreen-textarea') as HTMLTextAreaElement;
+    el?.focus();
+  });
+}
+
+function closeFullscreenInput() {
+  showFullscreenInput.value = false;
+  fullscreenInputContent.value = "";
+}
+
+function confirmFullscreenInput() {
+  chatInput.value = fullscreenInputContent.value;
+  showFullscreenInput.value = false;
+  fullscreenInputContent.value = "";
+  nextTick(() => {
+    chatTextareaRef.value?.focus();
+    autoResizeTextarea();
+  });
+}
+
+function handleFullscreenKeydown(e: KeyboardEvent) {
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    confirmFullscreenInput();
   }
 }
 
@@ -677,15 +719,23 @@ function renderMarkdown(text: string): string {
     <div v-if="panelMode === 'chat'" class="ai-panel-footer" :style="{ borderTop: `1px solid ${ui.currentTheme.colors.border}` }">
       <div class="input-row">
         <textarea
+          ref="chatTextareaRef"
           v-model="chatInput"
           class="chat-input"
           placeholder="输入消息... (Enter 发送, Shift+Enter 换行)"
-          rows="2"
+          rows="1"
           @keydown="handleKeydown"
+          @input="autoResizeTextarea"
           :style="{ color: ui.currentTheme.colors.text }"
           :disabled="chat.isStreaming"
         />
         <div class="input-actions">
+          <button
+            class="expand-btn"
+            @click="openFullscreenInput()"
+            title="全屏输入"
+            :disabled="chat.isStreaming"
+          >⛶</button>
           <button
             v-if="chat.isStreaming"
             class="stop-btn"
@@ -700,6 +750,41 @@ function renderMarkdown(text: string): string {
         </div>
       </div>
     </div>
+
+    <!-- Fullscreen input overlay -->
+    <Teleport to="body">
+      <Transition name="settings-fade">
+        <div
+          v-if="showFullscreenInput"
+          class="fullscreen-input-overlay"
+          :style="{
+            background: ui.currentTheme.colors.background,
+            color: ui.currentTheme.colors.text,
+            fontFamily: ui.currentTheme.fonts.ui,
+          }"
+        >
+          <div
+            class="fullscreen-topbar"
+            :style="{ borderBottom: `1px solid ${ui.currentTheme.colors.border}` }"
+          >
+            <button class="back-btn" @click="closeFullscreenInput">← 返回</button>
+            <span class="fullscreen-title">编辑消息</span>
+            <button
+              class="send-fullscreen-btn"
+              @click="confirmFullscreenInput"
+              :disabled="!fullscreenInputContent.trim()"
+            >发送 ➤</button>
+          </div>
+          <textarea
+            v-model="fullscreenInputContent"
+            class="fullscreen-textarea"
+            placeholder="输入消息..."
+            @keydown="handleFullscreenKeydown"
+            :style="{ color: ui.currentTheme.colors.text }"
+          />
+        </div>
+      </Transition>
+    </Teleport>
 
     <!-- Writing mode footer -->
     <div v-if="panelMode === 'writing'" class="ai-panel-footer" :style="{ borderTop: `1px solid ${ui.currentTheme.colors.border}` }">
@@ -1472,6 +1557,7 @@ function renderMarkdown(text: string): string {
   font-size: 13px;
   font-family: inherit;
   resize: none;
+  min-height: 36px;
   line-height: 1.4;
   box-sizing: border-box;
 }
@@ -2693,5 +2779,95 @@ function renderMarkdown(text: string): string {
 .session-del-btn:hover {
   opacity: 1 !important;
   background: rgba(196, 92, 72, 0.15);
+}
+
+/* ─── 全屏输入 ────────────────────────────── */
+.fullscreen-input-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.fullscreen-topbar {
+  height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 16px;
+  flex-shrink: 0;
+}
+
+.fullscreen-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.send-fullscreen-btn {
+  padding: 6px 16px;
+  border-radius: 8px;
+  border: none;
+  background: rgba(196, 92, 72, 0.2);
+  color: inherit;
+  cursor: pointer;
+  font-size: 13px;
+  font-family: inherit;
+  font-weight: 600;
+  transition: all 0.2s;
+}
+
+.send-fullscreen-btn:hover:not(:disabled) {
+  background: rgba(196, 92, 72, 0.35);
+}
+
+.send-fullscreen-btn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.fullscreen-textarea {
+  flex: 1;
+  width: 100%;
+  padding: 20px 24px;
+  border: none;
+  background: transparent;
+  outline: none;
+  font-size: 15px;
+  font-family: inherit;
+  line-height: 1.7;
+  resize: none;
+  box-sizing: border-box;
+}
+
+.fullscreen-textarea::placeholder {
+  opacity: 0.35;
+}
+
+.expand-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  opacity: 0.4;
+  transition: all 0.2s;
+}
+
+.expand-btn:hover:not(:disabled) {
+  opacity: 0.8;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.expand-btn:disabled {
+  opacity: 0.2;
+  cursor: not-allowed;
 }
 </style>

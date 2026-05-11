@@ -31,7 +31,8 @@ export type ToolId =
   | "query_characters"
   | "query_world"
   | "query_memory"
-  | "query_chapter";
+  | "query_chapter"
+  | "query_compressed_memory";
 
 export interface ToolStep {
   id: string;
@@ -618,6 +619,9 @@ export const useChatStore = defineStore("chat", () => {
     if (ctxWritingContent.value && /正文|章节|当前|写作|内容|字数/.test(text))
       tools.add("query_chapter");
 
+    if (ctxCompressedMemory.value && /压缩|压缩面板|压缩记忆|压缩批次|卷级压缩/.test(text))
+      tools.add("query_compressed_memory");
+
     return [...tools];
   }
 
@@ -631,6 +635,7 @@ export const useChatStore = defineStore("chat", () => {
     query_world: "查询世界观设定",
     query_memory: "查询记忆库",
     query_chapter: "读取已完成章节",
+    query_compressed_memory: "查询压缩记忆",
   };
 
   async function executeTool(toolId: ToolId): Promise<string> {
@@ -778,6 +783,34 @@ export const useChatStore = defineStore("chat", () => {
         result += `\n  状态: ${ch.status === "draft" ? "草稿" : ch.status === "editing" ? "编辑中" : ch.status === "completed" ? "已完成" : ch.status}`;
         result += `\n  内容预览: ${ch.content.replace(/<[^>]*>/g, "").slice(0, 200)}...`;
         return result;
+      }
+
+      case "query_compressed_memory": {
+        const mem = useMemoryStore();
+        const parts: string[] = [];
+
+        const batchList = mem.compressedBatchList;
+        const doneBatches = batchList.filter(b => b.status === 'done');
+        if (doneBatches.length > 0) {
+          parts.push(`📦 批次压缩: ${doneBatches.length} 个已完成`);
+          for (const b of doneBatches) {
+            parts.push(`  • ${b.batchId} (第${b.chapterRange[0]}~${b.chapterRange[1]}章)`);
+            if (b.summary) parts.push(`    概要: ${b.summary.slice(0, 120)}`);
+          }
+        }
+
+        const volumeList = mem.compressedVolumeList;
+        const doneVolumes = volumeList.filter(v => v.status === 'done');
+        if (doneVolumes.length > 0) {
+          parts.push(`📚 卷级压缩: ${doneVolumes.length} 个已完成`);
+          for (const v of doneVolumes) {
+            parts.push(`  • 第${v.volumeNumber}卷`);
+            if (v.overallSummary) parts.push(`    概要: ${v.overallSummary.slice(0, 120)}`);
+          }
+        }
+
+        if (parts.length === 0) return "📦 暂无压缩记忆数据。请先在压缩面板中执行压缩操作。";
+        return "📦 压缩记忆数据：\n" + parts.join("\n");
       }
     }
   }

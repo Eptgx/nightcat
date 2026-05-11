@@ -392,6 +392,11 @@ async function handleChapterReview() {
   await aw.generateReview(content);
 }
 
+function onBeforeUnload(e: BeforeUnloadEvent) {
+  e.preventDefault();
+  e.returnValue = "正在提取记忆，关闭将丢失所有数据！";
+}
+
 async function handleExtractMemory() {
   const editor = novelEditorRef.value?.editor;
   if (!editor) return;
@@ -401,7 +406,10 @@ async function handleExtractMemory() {
   showOutline.value = false;
   showReview.value = false;
   aw.extractionReport = null;
+  // 注入 beforeunload 警告，防止误关页面
+  window.addEventListener("beforeunload", onBeforeUnload);
   await aw.generateExtraction(content);
+  window.removeEventListener("beforeunload", onBeforeUnload);
 }
 
 /** 一键清空当前章节所有内容 */
@@ -622,8 +630,8 @@ function handleDragEnd() {
 </script>
 <template>
   <main class="editor-area" :class="{ 'focus-mode': ui.focusMode }" :style="{
-    background: ui.currentTheme.colors.background,
-    color: ui.currentTheme.colors.text,
+    background: ui.customColors.editorBgColor || ui.currentTheme.colors.background,
+    color: ui.customColors.editorFontColor || ui.currentTheme.colors.text,
     fontFamily: ui.currentTheme.fonts.editor,
   }">
     <aside

@@ -119,7 +119,7 @@ function createDefaultMatrix(): PersistedMatrix {
     compressedBatches: {},
     compressedVolumes: {},
     compressionConfig: { mode: "auto", autoCompressOnExtract: true, batchSize: 10 },
-    compressionProgress: { active: false, type: "batch", id: "", label: "", percent: 0, step: "" },
+    compressionProgress: { active: false, type: "batch", id: "", label: "", percent: 0, step: "", currentStep: 0, totalSteps: 6, stepList: [], error: undefined },
   };
 }
 
@@ -472,6 +472,12 @@ export const useMemoryStore = defineStore("memory", () => {
     item.recoveryPlan = plan;
   }
 
+  function updateForeshadowingNetwork(id: string, network: ForeshadowingItem["network"]) {
+    const item = matrix.value.foreshadowing.foreshadowings.find((f) => f.id === id);
+    if (!item) return;
+    item.network = network;
+  }
+
   /** 按意图文本模糊匹配活跃伏笔（用于 AI 跨章 recover/strengthen 回退） */
   function findActiveForeshadowingByIntent(intent: string): ForeshadowingItem | undefined {
     if (!intent) return undefined;
@@ -619,6 +625,7 @@ export const useMemoryStore = defineStore("memory", () => {
   function resetCompressionProgress() {
     matrix.value.compressionProgress = {
       active: false, type: "batch", id: "", label: "", percent: 0, step: "",
+      currentStep: 0, totalSteps: 6, stepList: [],
     };
   }
 
@@ -718,6 +725,7 @@ export const useMemoryStore = defineStore("memory", () => {
     addForeshadowingItem,
     updateForeshadowingStatus,
     updateForeshadowingPlan,
+    updateForeshadowingNetwork,
     findActiveForeshadowingByIntent,
     checkOverdueForeshadowings,
     addHardRule,

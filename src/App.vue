@@ -96,6 +96,10 @@ function applyTheme() {
   // Font size
   root.style.setProperty("--font-size-editor", `${ui.fontSize.editor}px`);
   root.style.setProperty("--font-size-ui", `${ui.fontSize.ui}px`);
+  // Custom colors: cursor, editor font, editor background
+  root.style.setProperty("--cursor-color", ui.customColors.cursorColor || t.colors.cursorColor);
+  root.style.setProperty("--editor-font-color", ui.customColors.editorFontColor || t.colors.text);
+  root.style.setProperty("--editor-bg", ui.customColors.editorBgColor || t.colors.background);
 }
 
 watch(

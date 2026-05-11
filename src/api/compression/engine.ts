@@ -344,13 +344,12 @@ function detectClimaxEnd(text: string): DetectionResult {
  */
 function cleanJsonResponse(raw: string): string | null {
   if (!raw || !raw.trim()) return null;
-
   let cleaned = raw.trim();
 
-  // 剥离 markdown 代码块标记
-  cleaned = cleaned.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "");
+  // 1. 剥离 markdown 代码块（支持前后有文本的情况）
+  cleaned = cleaned.replace(/```(?:json)?\s*/gi, "").replace(/\s*```/gi, "");
 
-  // 尝试找 {} 或 []
+  // 2. 找第一个 { / [ 和最后一个 } / ]
   const firstBrace = cleaned.indexOf("{");
   const firstBracket = cleaned.indexOf("[");
   const lastBrace = cleaned.lastIndexOf("}");
@@ -365,17 +364,23 @@ function cleanJsonResponse(raw: string): string | null {
     cleaned = cleaned.slice(jsonStart, jsonEnd);
   }
 
-  try {
-    JSON.parse(cleaned);
-    return cleaned;
-  } catch {
-    // 尝试修复常见问题
+  // 3. 移除 JSON 中的 // 和 /* */ 注释（部分模型会添加）
+  cleaned = cleaned.replace(/\/\/[^\n]*/g, "");
+  cleaned = cleaned.replace(/\/\*[\s\S]*?\*\//g, "");
+
+  // 4. 尝试直接解析
+  for (const attempt of [
+    () => JSON.parse(cleaned),
+    () => JSON.parse(cleaned.replace(/'/g, '"').replace(/,(\s*[}\]])/g, "$1")),
+    () => JSON.parse(cleaned.replace(/'/g, '"').replace(/,(\s*[}\]])/g, "$1").replace(/,\s*$/, "")),
+  ]) {
     try {
-      const fixed = cleaned.replace(/'/g, '"').replace(/,(\s*[}\]])/g, "$1");
-      JSON.parse(fixed);
-      return fixed;
+      attempt();
+      return cleaned;
     } catch {
-      return null;
+      continue;
     }
   }
+
+  return null;
 }

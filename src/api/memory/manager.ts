@@ -134,6 +134,9 @@ export interface MemoryWriteReport {
     foreshadowingsTracked: number;
     timelineUpdated: boolean;
     causalityUpdated: boolean;
+    characterLinks?: number;
+    causalityLinks?: number;
+    foreshadowingLinks?: number;
   };
   compressionApplied?: boolean;
   compressionRecordCount?: number;
@@ -149,7 +152,10 @@ export class MemoryManager {
    *   提取四要素 → 更新时间轴 → 更新因果图
    *   → 更新角色状态 → 更新伏笔追踪 → 校验世界观
    */
-  async writeChapterMemory(chapterId?: string): Promise<MemoryWriteReport> {
+  async writeChapterMemory(
+    chapterId?: string,
+    onProgress?: (step: number, label: string) => void
+  ): Promise<MemoryWriteReport> {
     const editorStore = useEditorStore();
     const chapter = chapterId
       ? editorStore.chapters.find((c) => c.id === chapterId)
@@ -161,7 +167,7 @@ export class MemoryManager {
         chapterNumber: 0,
         chapterTitle: "",
         error: `章节 ${chapterId ?? "current"} 不存在`,
-        stats: { charactersExtracted: 0, eventsExtracted: 0, foreshadowingsTracked: 0, timelineUpdated: false, causalityUpdated: false },
+        stats: { charactersExtracted: 0, eventsExtracted: 0, foreshadowingsTracked: 0, timelineUpdated: false, causalityUpdated: false, characterLinks: 0, causalityLinks: 0, foreshadowingLinks: 0 },
       };
     }
 
@@ -171,7 +177,7 @@ export class MemoryManager {
         chapterNumber: chapter.number,
         chapterTitle: chapter.title,
         error: "章节内容为空",
-        stats: { charactersExtracted: 0, eventsExtracted: 0, foreshadowingsTracked: 0, timelineUpdated: false, causalityUpdated: false },
+        stats: { charactersExtracted: 0, eventsExtracted: 0, foreshadowingsTracked: 0, timelineUpdated: false, causalityUpdated: false, characterLinks: 0, causalityLinks: 0, foreshadowingLinks: 0 },
       };
     }
 
@@ -183,20 +189,36 @@ export class MemoryManager {
         chapterNumber: chapter.number,
         chapterTitle: chapter.title,
         error: result.error ?? "四要素提取失败",
-        stats: { charactersExtracted: 0, eventsExtracted: 0, foreshadowingsTracked: 0, timelineUpdated: false, causalityUpdated: false },
+        stats: { charactersExtracted: 0, eventsExtracted: 0, foreshadowingsTracked: 0, timelineUpdated: false, causalityUpdated: false, characterLinks: 0, causalityLinks: 0, foreshadowingLinks: 0 },
       };
     }
 
     const elements = result.data;
+    const memoryStore = useMemoryStore();
+    onProgress?.(1, "正在更新事件轴...");
 
     // 2. 更新五维矩阵
     try {
       this.updateTimeline(elements, chapter);
+      onProgress?.(2, "正在更新因果图...");
+
       this.updateCausality(elements, chapter);
+      onProgress?.(3, "正在更新人物状态...");
+
       this.updateCharacters(elements, chapter);
+      onProgress?.(4, "正在更新伏笔追踪...");
+
       this.updateForeshadowing(elements, chapter);
 
-      const memoryStore = useMemoryStore();
+      // 3. 自动关联：伏笔 ↔ 角色/因果/伏笔
+      onProgress?.(5, "正在建立角色关联...");
+      this.autoLinkCharacters(chapter, elements);
+      onProgress?.(6, "正在建立因果关联...");
+      this.autoLinkCausality(chapter, elements);
+      onProgress?.(7, "正在建立伏笔关联...");
+      this.autoLinkForeshadowings(chapter, elements);
+
+      onProgress?.(8, "正在写入数据库...");
       memoryStore.markChapterUpdated(chapter.number);
       memoryStore.saveChapterExtraction(elements);
 
@@ -221,6 +243,24 @@ export class MemoryManager {
         }
       }
 
+      // 统计关联数据
+      const createdIds = new Set(
+        elements.foreshadowing
+          .filter(ft => ft.action === "create")
+          .map(ft => {
+            const rawId = ft.id ?? `FS-${Date.now().toString(36).toUpperCase()}`;
+            return `ch${chapter.number}-${rawId}`;
+          })
+      );
+      let characterLinks = 0, causalityLinks = 0, foreshadowingLinks = 0;
+      for (const fs of memoryStore.foreshadowing.foreshadowings) {
+        if (createdIds.has(fs.id)) {
+          if (fs.network.relatedCharacters.length > 0) characterLinks++;
+          if (fs.network.relatedCausalityNodes.length > 0) causalityLinks++;
+          if (fs.network.relatedForeshadowings.length > 0) foreshadowingLinks++;
+        }
+      }
+
       return {
         success: true,
         chapterNumber: chapter.number,
@@ -233,6 +273,9 @@ export class MemoryManager {
           causalityUpdated: elements.eventDynamics.some(
             (e) => e.causes.length > 0 || e.effects.length > 0
           ),
+          characterLinks,
+          causalityLinks,
+          foreshadowingLinks,
         },
         compressionApplied,
         compressionRecordCount,
@@ -243,7 +286,7 @@ export class MemoryManager {
         chapterNumber: chapter.number,
         chapterTitle: chapter.title,
         error: `矩阵更新失败: ${err.message}`,
-        stats: { charactersExtracted: elements.characterDynamics.length, eventsExtracted: elements.eventDynamics.length, foreshadowingsTracked: elements.foreshadowing.length, timelineUpdated: false, causalityUpdated: false },
+        stats: { charactersExtracted: elements.characterDynamics.length, eventsExtracted: elements.eventDynamics.length, foreshadowingsTracked: elements.foreshadowing.length, timelineUpdated: false, causalityUpdated: false, characterLinks: 0, causalityLinks: 0, foreshadowingLinks: 0 },
       };
     }
   }
@@ -439,6 +482,94 @@ export class MemoryManager {
           }
           break;
         }
+      }
+    }
+  }
+
+  // ─── 自动关联：伏笔 ↔ 角色/因果/伏笔 ──────────
+
+  /**
+   * 自动关联伏笔与角色：在章节文本中匹配角色名
+   */
+  private autoLinkCharacters(chapter: Chapter, elements: ChapterElements) {
+    const memoryStore = useMemoryStore();
+    const chapterText = this.stripHtml(chapter.content);
+    const createdTracks = elements.foreshadowing.filter(ft => ft.action === "create");
+
+    for (const track of createdTracks) {
+      const allChars = memoryStore.characters;
+      const matchedIds = allChars
+        .filter(c => c.name && chapterText.includes(c.name))
+        .map(c => c.id);
+
+      // 找到该伏笔在 store 中的完整对象
+      const rawId = track.id ?? `FS-${Date.now().toString(36).toUpperCase()}`;
+      const prefixedId = `ch${chapter.number}-${rawId}`;
+      if (matchedIds.length > 0) {
+        memoryStore.updateForeshadowingNetwork(prefixedId, {
+          relatedCharacters: matchedIds,
+          relatedCausalityNodes: [],
+          relatedForeshadowings: [],
+        });
+      }
+    }
+  }
+
+  /**
+   * 自动关联伏笔与因果：在章节文本中匹配因果节点描述
+   */
+  private autoLinkCausality(chapter: Chapter, elements: ChapterElements) {
+    const memoryStore = useMemoryStore();
+    const chapterText = this.stripHtml(chapter.content);
+    const createdTracks = elements.foreshadowing.filter(ft => ft.action === "create");
+
+    for (const track of createdTracks) {
+      const rawId = track.id ?? `FS-${Date.now().toString(36).toUpperCase()}`;
+      const prefixedId = `ch${chapter.number}-${rawId}`;
+
+      // 获取当前伏笔，保留已有网络数据
+      const existing = memoryStore.foreshadowing.foreshadowings.find(f => f.id === prefixedId);
+      if (!existing) continue;
+
+      const matchedIds = memoryStore.causalityGraph.nodes
+        .filter(n => chapterText.includes(n.event))
+        .map(n => n.id);
+
+      if (matchedIds.length > 0) {
+        memoryStore.updateForeshadowingNetwork(prefixedId, {
+          relatedCharacters: existing.network.relatedCharacters,
+          relatedCausalityNodes: matchedIds,
+          relatedForeshadowings: existing.network.relatedForeshadowings,
+        });
+      }
+    }
+  }
+
+  /**
+   * 自动关联伏笔间关联：在章节文本中匹配其他伏笔的意图描述
+   */
+  private autoLinkForeshadowings(chapter: Chapter, elements: ChapterElements) {
+    const memoryStore = useMemoryStore();
+    const chapterText = this.stripHtml(chapter.content);
+    const createdTracks = elements.foreshadowing.filter(ft => ft.action === "create");
+
+    for (const track of createdTracks) {
+      const rawId = track.id ?? `FS-${Date.now().toString(36).toUpperCase()}`;
+      const prefixedId = `ch${chapter.number}-${rawId}`;
+
+      const existing = memoryStore.foreshadowing.foreshadowings.find(f => f.id === prefixedId);
+      if (!existing) continue;
+
+      const matchedIds = memoryStore.foreshadowing.foreshadowings
+        .filter(f => f.id !== prefixedId && f.creation.intent && chapterText.includes(f.creation.intent))
+        .map(f => f.id);
+
+      if (matchedIds.length > 0) {
+        memoryStore.updateForeshadowingNetwork(prefixedId, {
+          relatedCharacters: existing.network.relatedCharacters,
+          relatedCausalityNodes: existing.network.relatedCausalityNodes,
+          relatedForeshadowings: matchedIds,
+        });
       }
     }
   }

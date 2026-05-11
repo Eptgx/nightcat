@@ -59,32 +59,27 @@ export const useAIWritingStore = defineStore("aiWriting", () => {
 
   const EXTRACTION_STEPS = [
     { step: 0, label: "准备提取...", percent: 5 },
-    { step: 1, label: "正在提取角色动态...", percent: 20 },
-    { step: 2, label: "正在提取事件动态...", percent: 40 },
-    { step: 3, label: "正在提取章节摘要...", percent: 55 },
-    { step: 4, label: "正在提取伏笔追踪...", percent: 70 },
-    { step: 5, label: "正在输出 JSON 格式...", percent: 85 },
-    { step: 6, label: "提取已完成", percent: 100 },
+    { step: 1, label: "正在提取角色动态...", percent: 15 },
+    { step: 2, label: "正在提取事件动态...", percent: 25 },
+    { step: 3, label: "正在提取章节摘要...", percent: 35 },
+    { step: 4, label: "正在提取伏笔追踪...", percent: 45 },
+    { step: 5, label: "正在建立角色关联...", percent: 55 },
+    { step: 6, label: "正在建立因果关联...", percent: 65 },
+    { step: 7, label: "正在建立伏笔关联...", percent: 75 },
+    { step: 8, label: "正在写入数据库...", percent: 90 },
+    { step: 9, label: "提取已完成", percent: 100 },
   ];
 
   let abortController: (() => void) | null = null;
-  let progressTimer: ReturnType<typeof setInterval> | null = null;
 
-  function startProgressSimulation() {
-    extractionProgress.value = { step: 0, label: EXTRACTION_STEPS[0].label, percent: EXTRACTION_STEPS[0].percent };
-    let idx = 0;
-    progressTimer = setInterval(() => {
-      idx = Math.min(idx + 1, EXTRACTION_STEPS.length - 1);
-      const s = EXTRACTION_STEPS[idx];
+  function updateProgress(step: number) {
+    const s = EXTRACTION_STEPS[step];
+    if (s) {
       extractionProgress.value = { step: s.step, label: s.label, percent: s.percent };
-    }, 4000);
+    }
   }
 
-  function stopProgressSimulation(completed: boolean) {
-    if (progressTimer) {
-      clearInterval(progressTimer);
-      progressTimer = null;
-    }
+  function completeProgress(completed: boolean) {
     if (completed) {
       const last = EXTRACTION_STEPS[EXTRACTION_STEPS.length - 1];
       extractionProgress.value = { step: last.step, label: last.label, percent: last.percent };
@@ -399,13 +394,15 @@ export const useAIWritingStore = defineStore("aiWriting", () => {
     isLoadingTool.value = true;
     extractionReport.value = null;
     error.value = null;
-    startProgressSimulation();
+    updateProgress(0);
 
     try {
       const manager = new MemoryManager();
-      const report = await manager.writeChapterMemory(chapterId);
+      const report = await manager.writeChapterMemory(chapterId, (step) => {
+        updateProgress(step);
+      });
       extractionReport.value = report;
-      stopProgressSimulation(report.success);
+      completeProgress(report.success);
       if (!report.success) {
         error.value = report.error ?? "提取失败";
       }
@@ -424,7 +421,7 @@ export const useAIWritingStore = defineStore("aiWriting", () => {
         },
       };
       error.value = err.message ?? "记忆提取请求失败";
-      stopProgressSimulation(false);
+      completeProgress(false);
     } finally {
       isLoadingTool.value = false;
     }

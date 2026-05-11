@@ -18,6 +18,7 @@ export interface ThemeConfig {
     border: string;
     borderGlass: string;
     shadow: string;
+    cursorColor: string;
   };
   fonts: {
     editor: string;
@@ -57,6 +58,7 @@ export const PRESET_THEMES: ThemeConfig[] = [
       border: "rgba(255, 255, 255, 0.05)",
       borderGlass: "rgba(255, 255, 255, 0.09)",
       shadow: "rgba(0, 0, 0, 0.5)",
+      cursorColor: "#c4533a",
     },
     fonts: {
       editor: "'LXGW WenKai', 'Noto Serif SC', serif",
@@ -93,6 +95,7 @@ export const PRESET_THEMES: ThemeConfig[] = [
       border: "rgba(0, 0, 0, 0.05)",
       borderGlass: "rgba(0, 0, 0, 0.07)",
       shadow: "rgba(0, 0, 0, 0.06)",
+      cursorColor: "#aa4030",
     },
     fonts: {
       editor: "'LXGW WenKai', 'Noto Serif SC', serif",
@@ -129,6 +132,7 @@ export const PRESET_THEMES: ThemeConfig[] = [
       border: "rgba(255, 255, 255, 0.05)",
       borderGlass: "rgba(255, 255, 255, 0.08)",
       shadow: "rgba(0, 0, 0, 0.45)",
+      cursorColor: "#5a9e6f",
     },
     fonts: {
       editor: "'LXGW WenKai', 'Noto Serif SC', serif",
@@ -165,6 +169,7 @@ export const PRESET_THEMES: ThemeConfig[] = [
       border: "rgba(0, 0, 0, 0.05)",
       borderGlass: "rgba(0, 0, 0, 0.07)",
       shadow: "rgba(0, 0, 0, 0.05)",
+      cursorColor: "#c49040",
     },
     fonts: {
       editor: "'LXGW WenKai', 'Noto Serif SC', serif",
@@ -201,6 +206,7 @@ export const PRESET_THEMES: ThemeConfig[] = [
       border: "rgba(255, 255, 255, 0.06)",
       borderGlass: "rgba(200, 210, 255, 0.10)",
       shadow: "rgba(0, 0, 0, 0.55)",
+      cursorColor: "#58b4be",
     },
     fonts: {
       editor: "'LXGW WenKai', 'Noto Serif SC', serif",

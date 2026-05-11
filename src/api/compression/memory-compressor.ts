@@ -117,7 +117,7 @@ export async function compressBatchMemory(
   volumeNumber: number,
   onProgress?: (progress: Partial<CompressionProgress>) => void
 ): Promise<CompressBatchResult> {
-  onProgress?.({ step: "准备提取数据...", percent: 5 });
+  onProgress?.({ step: "准备提取数据...", percent: 5, currentStep: 0 });
 
   if (extractions.length === 0) {
     return { success: false, error: "该 batch 内无可用的提取数据" };
@@ -150,7 +150,7 @@ export async function compressBatchMemory(
     foreshadowing: e.foreshadowing,
   }));
 
-  onProgress?.({ step: "正在发送角色动态给 AI 浓缩...", percent: 20 });
+  onProgress?.({ step: "正在发送数据给 AI...", percent: 20, currentStep: 1 });
 
   // 调用 AI
   const modelRouter = useModelRouter();
@@ -170,7 +170,7 @@ export async function compressBatchMemory(
     .replace("{chapterRange}", `第${chapterRange[0]}章~第${chapterRange[1]}章`)
     .replace("{extractedData}", JSON.stringify(extractedData, null, 2));
 
-  onProgress?.({ step: "正在发送事件动态给 AI 浓缩...", percent: 40 });
+  onProgress?.({ step: "AI 正在分析合并中，请稍候...", percent: 40, currentStep: 2 });
 
   try {
     const response = await sendChatCompletion({
@@ -192,19 +192,27 @@ export async function compressBatchMemory(
       Math.ceil(extractedData.length * 100)
     );
 
-    onProgress?.({ step: "正在解析 AI 返回结果...", percent: 80 });
+    onProgress?.({ step: "正在解析 AI 返回结果...", percent: 80, currentStep: 3 });
 
     // 解析 JSON
     const cleaned = cleanJsonResponse(response.content);
     if (!cleaned) {
-      return { success: false, error: "AI 返回了非 JSON 格式数据" };
+      const preview = response.content.slice(0, 300).replace(/\n/g, "\\n").replace(/\r/g, "");
+      return {
+        success: false,
+        error: `AI 返回了非 JSON 格式数据（响应预览: ${preview}）`,
+      };
     }
 
     let parsed: any;
     try {
       parsed = JSON.parse(cleaned);
     } catch {
-      return { success: false, error: "JSON 解析失败" };
+      const preview = cleaned.slice(0, 300).replace(/\n/g, "\\n").replace(/\r/g, "");
+      return {
+        success: false,
+        error: `JSON 解析失败（清洗后预览: ${preview}）`,
+      };
     }
 
     const batch: BatchCompressedMemory = {
@@ -220,7 +228,7 @@ export async function compressBatchMemory(
       foreshadowing: JSON.stringify(parsed.foreshadowing ?? []),
     };
 
-    onProgress?.({ step: "压缩完成", percent: 100 });
+    onProgress?.({ step: "压缩完成", percent: 100, currentStep: 4 });
 
     return { success: true, batch };
   } catch (err: any) {
@@ -237,7 +245,7 @@ export async function compressVolumeMemory(
   batchMemories: BatchCompressedMemory[],
   onProgress?: (progress: Partial<CompressionProgress>) => void
 ): Promise<CompressVolumeResult> {
-  onProgress?.({ step: "准备批次浓缩数据...", percent: 5 });
+  onProgress?.({ step: "准备批次浓缩数据...", percent: 5, currentStep: 0 });
 
   if (batchMemories.length === 0) {
     return { success: false, error: "该卷内无已压缩的 batch" };
@@ -253,7 +261,7 @@ export async function compressVolumeMemory(
     foreshadowing: safeParseJson(b.foreshadowing),
   }));
 
-  onProgress?.({ step: "正在发送整卷记忆给 AI 浓缩...", percent: 30 });
+  onProgress?.({ step: "正在发送整卷记忆给 AI 浓缩...", percent: 30, currentStep: 1 });
 
   const modelRouter = useModelRouter();
   const route = modelRouter.resolve("compression");
@@ -271,7 +279,7 @@ export async function compressVolumeMemory(
     .replace("{volumeNumber}", String(volumeNumber))
     .replace("{batchMemories}", JSON.stringify(batchData, null, 2));
 
-  onProgress?.({ step: "正在生成卷级概要...", percent: 50 });
+  onProgress?.({ step: "AI 正在生成卷摘要中，请稍候...", percent: 50, currentStep: 2 });
 
   try {
     const response = await sendChatCompletion({
@@ -293,18 +301,26 @@ export async function compressVolumeMemory(
       Math.ceil(batchMemories.length * 200)
     );
 
-    onProgress?.({ step: "正在解析卷级结果...", percent: 80 });
+    onProgress?.({ step: "正在解析卷级结果...", percent: 80, currentStep: 3 });
 
     const cleaned = cleanJsonResponse(response.content);
     if (!cleaned) {
-      return { success: false, error: "AI 返回了非 JSON 格式数据" };
+      const preview = response.content.slice(0, 300).replace(/\n/g, "\\n").replace(/\r/g, "");
+      return {
+        success: false,
+        error: `AI 返回了非 JSON 格式数据（响应预览: ${preview}）`,
+      };
     }
 
     let parsed: any;
     try {
       parsed = JSON.parse(cleaned);
     } catch {
-      return { success: false, error: "JSON 解析失败" };
+      const preview = cleaned.slice(0, 300).replace(/\n/g, "\\n").replace(/\r/g, "");
+      return {
+        success: false,
+        error: `JSON 解析失败（清洗后预览: ${preview}）`,
+      };
     }
 
     const volume: VolumeCompressedMemory = {
@@ -320,7 +336,7 @@ export async function compressVolumeMemory(
       worldSettings: JSON.stringify(parsed.worldSettings ?? []),
     };
 
-    onProgress?.({ step: "卷级压缩完成", percent: 100 });
+    onProgress?.({ step: "卷级压缩完成", percent: 100, currentStep: 4 });
 
     return { success: true, volume };
   } catch (err: any) {
@@ -356,8 +372,11 @@ export function getCompressedMemoryForChapter(
 function cleanJsonResponse(raw: string): string | null {
   if (!raw || !raw.trim()) return null;
   let cleaned = raw.trim();
-  cleaned = cleaned.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "");
 
+  // 1. 剥离 markdown 代码块（支持前后有文本的情况）
+  cleaned = cleaned.replace(/```(?:json)?\s*/gi, "").replace(/\s*```/gi, "");
+
+  // 2. 找第一个 { / [ 和最后一个 } / ]
   const firstBrace = cleaned.indexOf("{");
   const firstBracket = cleaned.indexOf("[");
   const lastBrace = cleaned.lastIndexOf("}");
@@ -372,18 +391,25 @@ function cleanJsonResponse(raw: string): string | null {
     cleaned = cleaned.slice(jsonStart, jsonEnd);
   }
 
-  try {
-    JSON.parse(cleaned);
-    return cleaned;
-  } catch {
+  // 3. 移除 JSON 中的 // 和 /* */ 注释（部分模型会添加）
+  cleaned = cleaned.replace(/\/\/[^\n]*/g, "");
+  cleaned = cleaned.replace(/\/\*[\s\S]*?\*\//g, "");
+
+  // 4. 尝试直接解析
+  for (const attempt of [
+    () => JSON.parse(cleaned),
+    () => JSON.parse(cleaned.replace(/'/g, '"').replace(/,(\s*[}\]])/g, "$1")),
+    () => JSON.parse(cleaned.replace(/'/g, '"').replace(/,(\s*[}\]])/g, "$1").replace(/,\s*$/, "")),
+  ]) {
     try {
-      const fixed = cleaned.replace(/'/g, '"').replace(/,(\s*[}\]])/g, "$1");
-      JSON.parse(fixed);
-      return fixed;
+      attempt();
+      return cleaned;
     } catch {
-      return null;
+      continue;
     }
   }
+
+  return null;
 }
 
 function safeParseJson(str: string): any {

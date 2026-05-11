@@ -26,8 +26,11 @@ const EXTRACTION_STEPS = [
   { step: 2, label: "正在提取事件动态..." },
   { step: 3, label: "正在提取章节摘要..." },
   { step: 4, label: "正在提取伏笔追踪..." },
-  { step: 5, label: "正在输出 JSON 格式..." },
-  { step: 6, label: "提取已完成" },
+  { step: 5, label: "正在建立角色关联..." },
+  { step: 6, label: "正在建立因果关联..." },
+  { step: 7, label: "正在建立伏笔关联..." },
+  { step: 8, label: "正在写入数据库..." },
+  { step: 9, label: "提取已完成" },
 ];
 
 function renderMarkdown(text: string): string {
@@ -126,7 +129,7 @@ function renderMarkdown(text: string): string {
       <div
         v-if="showExtraction"
         class="ch-tool-overlay"
-        @mousedown.self="$emit('close-extraction')"
+        @mousedown.self="loading && !extractionReport ? undefined : $emit('close-extraction')"
       >
         <div
           class="ch-tool-panel"
@@ -139,7 +142,11 @@ function renderMarkdown(text: string): string {
         >
           <div class="cht-header">
             <span class="cht-title">🧠 提取记忆</span>
-            <button class="cht-close" @click="$emit('close-extraction')">✕</button>
+            <button
+              v-if="!loading || extractionReport"
+              class="cht-close"
+              @click="$emit('close-extraction')"
+            >✕</button>
           </div>
           <div class="cht-body">
             <div v-if="loading && !extractionReport" class="extraction-progress">
@@ -189,6 +196,18 @@ function renderMarkdown(text: string): string {
                 <div class="extr-stat">
                   <span class="extr-stat-value">{{ (extractionReport as any).stats?.causalityUpdated ? '✓' : '—' }}</span>
                   <span class="extr-stat-label">因果图</span>
+                </div>
+                <div class="extr-stat">
+                  <span class="extr-stat-value">{{ (extractionReport as any).stats?.characterLinks ?? 0 }}</span>
+                  <span class="extr-stat-label">角色关联</span>
+                </div>
+                <div class="extr-stat">
+                  <span class="extr-stat-value">{{ (extractionReport as any).stats?.causalityLinks ?? 0 }}</span>
+                  <span class="extr-stat-label">因果关联</span>
+                </div>
+                <div class="extr-stat">
+                  <span class="extr-stat-value">{{ (extractionReport as any).stats?.foreshadowingLinks ?? 0 }}</span>
+                  <span class="extr-stat-label">伏笔关联</span>
                 </div>
               </div>
               <div v-if="(extractionReport as any).compressionApplied" class="extr-compression-badge">
